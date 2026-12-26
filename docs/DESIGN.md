@@ -95,9 +95,9 @@ There is no native version of these titles on the console to compare with. So we
 | Shared layers, processor time | below 0.3 ms of each frame | *(open)* | counters around broker, input, audio, log |
 | Broker call | below 1 us without the kernel's part | *(open)*; the test build does not need to be fast | `core` benchmark on the console |
 | GPU time added | below 5 % | *(open)* | GPU timestamps: our present and copies against the title's passes |
-| Frame time | p99 below 1.5 times p50 | p99 39 ms at 47.7 fps in one menu *(measured)* | TrinityXSX's `ps5_bench.py`, 60 s, three runs |
+| Frame time | p99 below 1.5 times p50 | p99 1.73 times p50 in the sample title at 59.8 fps *(measured, [run](TESTS.md))* | TrinityXSX's `ps5_bench.py`, 60 s, three runs |
 | Memory not held by the title | below 10 % of the pool (about 1.2 GB) | driver heap alone was 1.1 GB, 0.27 after local fixes *(measured)* | broker report, by client |
-| Hidden reserve | below 64 MB | about 1.1 GB *(measured)* | broker's free against the kernel's free |
+| Hidden reserve | below 64 MB | 1119 MB *(measured, [run](TESTS.md))* | broker's free against the kernel's free |
 | Launcher ready | 3 s | *(open)* | session log |
 | Title change | 5 s | 5.1 s *(measured, OGBox)* | session log |
 | Pipelines built while playing, second start | 0 on the render thread | *(open)* | counter in the cache layer |
