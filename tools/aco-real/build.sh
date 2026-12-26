@@ -13,7 +13,11 @@ patch -d "$src" -p1 -s < "$rows/aco-postra-rows.patch"; cp "$src/$file" "$kit/wo
 python3 "$rows/break.py" "$kit/work/new.cpp" "$kit/work"
 for v in shadow shadow_first_pred no_merge old_nonsense; do cp "$kit/work/$v.cpp" "$src/$file"; variant $v; done
 cp "$kit/work/new.cpp" "$src/$file"; patch -d "$src" -p1 -s < "$here/aco-idset-by-reference.patch"; variant next
-for p in "base new" "new next" "base next"; do read -r a b <<< "$p"; if cmp -s "$kit/$a.so" "$kit/$b.so"; then echo "$a and $b are one driver"; exit 1; fi; done
+pool() { g++ -std=c++20 -g -O1 -fsanitize=address,undefined -w -I "$src/src" -I "$src/include" -I "$src/src/amd/compiler" "$here/pool_test.cpp" -o "$kit/work/pool_test" || exit 1
+  "$kit/work/pool_test"; }
+if pool; then echo "the test of the pool does not notice the old growth"; exit 1; fi
+patch -d "$src" -p1 -s < "$here/aco-pool-growth.patch"; pool; variant pool
+for p in "base new" "new next" "base next" "next pool"; do read -r a b <<< "$p"; if cmp -s "$kit/$a.so" "$kit/$b.so"; then echo "$a and $b are one driver"; exit 1; fi; done
 strip --strip-debug -o "$kit/shim.so" "$build/$shim"
 if ldd "$kit/new.so" "$kit/shim.so" | grep -E "LLVM|not found"; then echo "the driver needs more than a plain system has"; exit 1; fi
 

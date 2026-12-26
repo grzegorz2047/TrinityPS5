@@ -3,7 +3,7 @@
 # run.sh KIT DXIL WORK [COUNT EXTRA]: compile the shaders of the folder DXIL with each driver of KIT and compare.
 # JOBS: how many at once (2). NAMED: shaders that must be among them. Nothing leaves this computer.
 # WORK is new, or one of an earlier run with the same KIT and DXIL that was stopped: what is complete there is used again.
-# SHORT=1: only the drivers without the patches, with the first and with both, once each.
+# SHORT=1: only the drivers without the patches, with the first and with the second as well, once each. SHORT="A B C": these; A is compared with the others.
 set -euo pipefail
 kit=$(cd "$1" && pwd); dxil=$(cd "$2" && pwd); mkdir -p "$3"; work=$(cd "$3" && pwd); count=${4:-1000}; extra=${5:-20}; jobs=${JOBS:-2}
 tools=$kit/tools/aco-real; export kit dxil work
@@ -30,10 +30,13 @@ make() { # DRIVER OUT SETTINGS
 bad=0
 compare() { python3 "$tools/compare.py" "$work" "$@" || { bad=1; echo "  ^ NOT AS EXPECTED"; }; }
 arrays() { cat "$work/$1"/*.err | awk -v r="$1" '/^shadow: .* are the same/{n+=$2; s++} /shadow: block .* differs/{d++} END{printf "%s: %d arrays in %d shaders are the same, %d shaders differ\n", r, n, s, d}'; }
-if [ "${SHORT:-}" = 1 ]; then make base base; make new new; compare base new; make next next; compare base next; exit $bad; fi
+if [ -n "${SHORT:-}" ]; then
+  [ "$SHORT" != 1 ] || SHORT="base new next"
+  read -r first others <<< "$SHORT"; make "$first" "$first"; for v in $others; do make "$v" "$v"; compare "$first" "$v"; done; exit $bad
+fi
 make base base; make new new; make new new2; make base base2 # in this order, so that a drift in speed shows
 compare base new; echo "each driver twice, to see how exact the times are:"; compare base base2; compare new new2
-make next next; compare base next
+make next next; compare base next; make pool pool; compare base pool; compare next pool
 make shadow shadow; compare base shadow; arrays shadow; ! grep -hq "shadow: block" "$work"/shadow/*.err || bad=1; grep -hq "are the same" "$work"/shadow/*.err || bad=1
 for v in base new; do make $v ${v}32 cswave32,pswave32,gewave32; done; compare base32 new32; compare base base32 --expect-difference
 make old_nonsense old_nonsense; echo "for information, does the old driver read values that it never wrote:"; compare base old_nonsense --information

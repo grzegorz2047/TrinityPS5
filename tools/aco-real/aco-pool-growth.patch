@@ -1,0 +1,62 @@
+From 9d4b1e517b62e4892d5a7b2c84f694f1be08e296 Mon Sep 17 00:00:00 2001
+From: Grzegorz <trinityxsx@example.invalid>
+Date: Sat, 26 Dec 2026 21:12:07 +0100
+Subject: [PATCH] aco/util: limit the growth of monotonic_buffer_resource
+
+Each new buffer had twice the size of the last one. The spiller keeps a table
+for each block in such a memory resource, and frees nothing before its end. For
+a compute shader with 6 MB of SPIR-V the last buffer had 256 MiB, and 0.2 MiB
+of it were used when the compiler's memory was at its peak.
+
+Now a buffer grows to 4 MiB at most. An allocation larger than that gets a
+buffer of its own size.
+
+Where the data lies has no influence on the code that the compiler makes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/amd/compiler/aco_util.h | 14 ++++++++------
+ 1 file changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/src/amd/compiler/aco_util.h b/src/amd/compiler/aco_util.h
+index 363e74c..f38f6d5 100644
+--- a/src/amd/compiler/aco_util.h
++++ b/src/amd/compiler/aco_util.h
+@@ -273,11 +273,11 @@ public:
+          return ptr;
+       }
+ 
+-      /* create new larger buffer */
+-      size_t total_size = buffer->data_size + sizeof(Buffer);
+-      do {
+-         total_size *= 2;
+-      } while (total_size - sizeof(Buffer) < size);
++      /* Create a new buffer, twice as large up to maximum_growth. A single allocation larger than
++       * that gets a buffer of its own size.
++       */
++      size_t total_size = MIN2((buffer->data_size + sizeof(Buffer)) * 2, maximum_growth);
++      total_size = MAX2(total_size, size + sizeof(Buffer));
+       Buffer* next = buffer;
+       buffer = (Buffer*)malloc(total_size);
+       buffer->next = next;
+@@ -322,7 +322,7 @@ public:
+       size_t total_size = initial_size;
+       do {
+          total_size *= 2;
+-      } while (total_size - sizeof(Buffer) < size);
++      } while (total_size - sizeof(Buffer) < size && total_size < maximum_growth);
+       buffer = (Buffer*)malloc(total_size);
+       buffer->next = NULL;
+       buffer->data_size = total_size - sizeof(Buffer);
+@@ -342,6 +342,8 @@ private:
+    Buffer* buffer;
+    static constexpr size_t initial_size = 4096;
+    static constexpr size_t minimum_size = 128;
++   /* Without a limit, the last buffer of a huge shader has hundreds of MiB, most of it unused. */
++   static constexpr size_t maximum_growth = 4 * 1024 * 1024;
+    static_assert(minimum_size > sizeof(Buffer));
+ };
+ 
+-- 
+2.48.1.windows.1
+

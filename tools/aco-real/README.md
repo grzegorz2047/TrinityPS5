@@ -3,7 +3,7 @@
 `tools/aco-rows` compares two builds of Mesa's shader compiler with shaders from a random generator. This does it with
 a folder of compiled D3D12 shaders (DXIL). They are read where they are; none belongs into this repository.
 
-1. `build.sh` makes a kit: RADV without the patches, with the first, with both, and with faults on purpose, plus
+1. `build.sh` makes a kit: RADV without the patches, with one, two and three of them, and with faults on purpose, plus
    [dxil-spirv](https://github.com/HansKristian-Work/dxil-spirv), the translator of vkd3d-proton. All from public sources.
 2. `dxil.py extract` takes the shaders out of a folder of files, each once.
 3. `run.sh` translates them, picks a sample, compiles it with each driver for a simulated GFX1013 and compares the
