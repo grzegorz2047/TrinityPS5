@@ -31,6 +31,8 @@ typedef struct tp_mem_totals {
     tp_tables tables_total, tables_free; /* as the platform measures them; total 0: not counted there */
 } tp_mem_totals;
 
+/* Once the broker is open, all three are called under its lock: a backend needs no lock of its own and must not
+ * call the broker. */
 typedef struct tp_mem_backend {
     void *ctx;
     tp_status (*query)(void *ctx, tp_mem_totals *out);

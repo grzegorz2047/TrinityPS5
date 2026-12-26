@@ -123,11 +123,11 @@ tp_status tp_mem_client(tp_mem *mem, const tp_client_info *info, tp_client *out)
     if (!mem || !info || !info->name || !out || (info->reclaim_order >= 0 && !info->reclaim))
         return TP_ERR_INVALID;
     tp_mem_totals totals;
-    tp_status status = mem->config.backend.query(mem->config.backend.ctx, &totals);
-    if (status != TP_OK)
-        return status;
     pthread_mutex_lock(&mem->lock);
-    if (mem->client_count == TP_MEM_CLIENTS) {
+    tp_status status = mem->config.backend.query(mem->config.backend.ctx, &totals);
+    if (status != TP_OK) {
+        /* nothing to count with */
+    } else if (mem->client_count == TP_MEM_CLIENTS) {
         status = TP_ERR_FULL;
     } else if (info->floor > totals.bytes_free || floors_open(mem, -1) > totals.bytes_free - info->floor) {
         /* A floor that cannot be kept is refused now, not found out in the middle of a session. */
