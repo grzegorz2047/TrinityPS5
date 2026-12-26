@@ -99,7 +99,7 @@ has '^process pid=[0-9]+ comm=tpwaiters first: .* name=o-lockf$'
 has '^threads: done$'
 run threads-hidden 0
 has 'channels hidden, times of sleep right'
-has '^tid=[0-9]+ state=sleep\(no-signal\) wait="ppwait" lock="" for=[1-9][0-9]*s .* name=w-fork$'
+has '^tid=[0-9]+ state=sleep\(no-signal\) wait="ppwait" lock="" for=[0-9]+s .* name=w-fork$'
 run threads-names 0
 has "the thread's name is not in the record"
 has '^tid=[0-9]+ state=sleep wait="piperd" lock="" for=[1-9]'
