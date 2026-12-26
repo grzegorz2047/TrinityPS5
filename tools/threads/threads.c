@@ -204,50 +204,130 @@ static void fits(int *found, int *times, int by)
     *found = ++*times == 1 ? by : UNKNOWN;
 }
 
+/* A thread that does what is known: it has a name, and it sleeps. */
+static const char helper_name[] = "threads-helper";
+static volatile int helper_tid;
+
+static void *helper(void *unused)
+{
+    (void)unused;
+    helper_tid = pthread_getthreadid_np();
+    for (;;)
+        sleep(1000);
+    return NULL;
+}
+
+/* Where in this program's own records a known value stands, for a layout that is not the expected one. */
+static void print_places(const struct raw *own, const char *what, const void *value, size_t bytes)
+{
+    printf("  %s is at", what);
+    for (size_t record = 0; record < own->count; record++) {
+        printf(" [record %zu:", record);
+        for (size_t at = 0; at + bytes <= own->size; at += bytes == sizeof(int) ? sizeof(int) : 1)
+            if (!memcmp(own->at + record * own->size + at, value, bytes))
+                printf(" %zu", at);
+        printf("]");
+    }
+    printf("\n");
+}
+
+/* The fields up to ki_comm must be where FreeBSD has them: proved on this program's own two threads. */
+static int prove(const struct raw *own, size_t helper_record)
+{
+    const int pid = getpid(), parent = getppid(), tid = helper_tid;
+    int wrong = 0;
+
+    if (own->count != 2) {
+        printf("  this program has %zu threads in the list, not 2\n", own->count);
+        wrong++;
+    }
+    for (size_t i = 0; i < own->count; i++) {
+        struct kinfo_proc k;
+        memcpy(&k, own->at + i * own->size, offsetof(struct kinfo_proc, ki_emul));
+        if (k.ki_pid != pid || k.ki_ppid != parent) {
+            printf("  own process number and parent: %d and %d, not as expected\n", k.ki_pid, k.ki_ppid);
+            wrong++;
+        }
+        if (i != helper_record)
+            continue;
+        printf("  helper: state=%d wait=\"%.*s\" for=%us name=%.*s\n", k.ki_stat, WMESGLEN, k.ki_wmesg, k.ki_slptime,
+               TDNAMLEN, k.ki_tdname);
+        if (k.ki_stat != SSLEEP || !k.ki_wchan || k.ki_wmesg[0] <= ' ' || k.ki_wmesg[0] > '~' || k.ki_lockname[0] ||
+            k.ki_slptime < 1 || k.ki_slptime > 60 || strncmp(k.ki_tdname, helper_name, TDNAMLEN)) {
+            printf("  a thread that sleeps does not look like one\n");
+            wrong++;
+        }
+    }
+    if (helper_record >= own->count) {
+        printf("  the numbers of the own threads have no known place\n");
+        wrong++;
+    }
+    if (!wrong)
+        return 0;
+    printf("  records of %zu bytes; nothing else is read, for the layout is not known\n", own->size);
+    print_places(own, "the process number", &pid, sizeof(pid));
+    print_places(own, "the parent's number", &parent, sizeof(parent));
+    print_places(own, "the helper's number", &tid, sizeof(tid));
+    print_places(own, "the helper's name", helper_name, sizeof(helper_name) - 1);
+    return -1;
+}
+
 /*
- * Finds the later fields in longer records, by what is known of them: this thread has its number and is alone in its
- * process; it has switched at least as often as it slept in between; the address of a thread is in the kernel and no
- * two are the same; the flag "in memory" (4) is set for all threads.
+ * Finds the later fields, by what is known of them, and proves the earlier ones: this program has two threads and
+ * knows their numbers; it switches at least as often as it sleeps; the address of a thread is in the kernel and no
+ * two are the same; the flag "in memory" (4) is set for all threads. Needs no earlier test: it runs every time.
  */
 static int learn(void)
 {
-    enum { SLEEPS = 40, IN_MEMORY = 4 };
+    enum { SLEEPS = 1100, IN_MEMORY = 4 }; /* of 1 ms, so that the helper has slept for a second */
     const size_t tid = offsetof(struct kinfo_proc, ki_tid), threads = offsetof(struct kinfo_proc, ki_numthreads);
     const size_t switched = offsetof(struct kinfo_proc, ki_rusage.ru_nvcsw);
     const size_t thread = offsetof(struct kinfo_proc, ki_tdaddr), flags = offsetof(struct kinfo_proc, ki_tdflags);
+    const int own_tid = pthread_getthreadid_np();
     struct raw before, after, all;
-    int n;
+    pthread_t made;
+    int n = 0;
 
-    if (ask_raw("this program's own thread", KERN_PROC_PID | KERN_PROC_INC_THREAD, getpid(), &before))
+    if (pthread_create(&made, NULL, helper, NULL)) {
+        printf("the helper thread did not start\n");
         return -1;
-    const int extra = (int)(before.size - sizeof(struct kinfo_proc));
-    if (!extra) {
-        moved.cpu = moved.tid = moved.switches = moved.thread = moved.flags = 0;
-        free(before.at);
-        return 0;
     }
+    pthread_set_name_np(made, helper_name);
+    for (int i = 0; i < 1000 && !helper_tid; i++)
+        usleep(1000);
+    if (ask_raw("this program's own threads", KERN_PROC_PID | KERN_PROC_INC_THREAD, getpid(), &before))
+        return -1;
     for (int i = 0; i < SLEEPS; i++)
         usleep(1000);
-    if (ask_raw("it again", KERN_PROC_PID | KERN_PROC_INC_THREAD, getpid(), &after)) {
+    if (ask_raw("them again", KERN_PROC_PID | KERN_PROC_INC_THREAD, getpid(), &after)) {
         free(before.at);
         return -1;
+    }
+    const int extra = (int)(after.size - sizeof(struct kinfo_proc));
+    size_t own = after.count;
+    if (before.count == 2 && after.count == 2 && before.size == after.size)
+        for (int by = 0; by <= extra; by += 4)
+            for (size_t i = 0; i < 2; i++)
+                if (number(&after, i, tid + by) == own_tid && number(&after, !i, tid + by) == helper_tid &&
+                    number(&before, i, tid + by) == own_tid && number(&after, i, threads + by) == 2) {
+                    fits(&moved.tid, &n, by);
+                    own = i;
+                }
+    if (prove(&after, moved.tid == UNKNOWN ? after.count : !own)) {
+        free(before.at);
+        free(after.at);
+        return -1;
+    }
+    n = 0;
+    for (int by = 0; by <= extra; by += 8) {
+        const long more = word(&after, own, switched + by) - word(&before, own, switched + by);
+        if (more >= SLEEPS && more < 10 * SLEEPS)
+            fits(&moved.switches, &n, by);
     }
     if (ask_raw("all threads, to learn the layout", KERN_PROC_ALL, 0, &all)) {
         free(before.at);
         free(after.at);
         return -1;
-    }
-    if (before.count == 1 && after.count == 1) {
-        n = 0;
-        for (int by = 0; by <= extra; by += 4)
-            if (number(&after, 0, tid + by) == pthread_getthreadid_np() && number(&after, 0, threads + by) == 1)
-                fits(&moved.tid, &n, by);
-        n = 0;
-        for (int by = 0; by <= extra; by += 8) {
-            const long more = word(&after, 0, switched + by) - word(&before, 0, switched + by);
-            if (more >= SLEEPS && more < 100 * SLEEPS)
-                fits(&moved.switches, &n, by);
-        }
     }
     int thread_fits = 0, flags_fit = 0;
     for (int by = 0; by <= extra; by += 8) {

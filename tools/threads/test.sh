@@ -8,7 +8,7 @@ out=$(mktemp -d /tmp/threads-test.XXXXXX)
 flags="-std=gnu11 -O2 -Wall -Wextra -Werror"
 cc $flags -o "$out/threads" threads.c
 # as a kernel would answer that has 8 bytes more in its records, at one of these places
-for gap in 472 604 896 928 1088; do cc $flags -DTEST_GAP_AT=$gap -o "$out/threads-$gap" threads.c; done
+for gap in 72 394 472 604 896 928 1088; do cc $flags -DTEST_GAP_AT=$gap -o "$out/threads-$gap" threads.c; done
 cc $flags -pthread -o "$out/tpwaiters" waiters.c
 "$out/tpwaiters" "$out/locked" > "$out/ready" &
 trap 'pkill -9 tpwaiters || true' EXIT
@@ -43,21 +43,28 @@ check() { # program, what it must say about the layout
   grep -qE "^== pid=$pid comm=tpwaiters threads=7 " "$out/report" || say "not seven threads"
   grep -qE '^threads: done$' "$out/report" || say "no end"
   grep '^  failed' "$out/report" && say "a question to the kernel failed"
-  if [ -n "$2" ]; then
-    grep -qF "8 more than FreeBSD's; moved by: $2 (-1" "$out/report" || say "the layout should be $2"
-  else
-    grep -q '^  layout' "$out/report" && say "a layout was looked for without need"
-  fi
+  grep -qF "$2 (-1" "$out/report" || say "the layout should be $2"
   return 0
 }
-check threads ""
-check threads-472 "cpu -1, tid 8, switches 8, thread 8, flags 8"
-check threads-604 "cpu 0, tid 0, switches 8, thread 8, flags 8"
-check threads-896 "cpu 0, tid 0, switches 0, thread 8, flags 8"
-check threads-928 "cpu 0, tid 0, switches 0, thread 0, flags 8"
-check threads-1088 "cpu 0, tid 0, switches 0, thread 0, flags 0"
+wide="8 more than FreeBSD's; moved by:"
+check threads "0 more than FreeBSD's; moved by: cpu 0, tid 0, switches 0, thread 0, flags 0"
+check threads-472 "$wide cpu -1, tid 8, switches 8, thread 8, flags 8"
+check threads-604 "$wide cpu 0, tid 0, switches 8, thread 8, flags 8"
+check threads-896 "$wide cpu 0, tid 0, switches 0, thread 8, flags 8"
+check threads-928 "$wide cpu 0, tid 0, switches 0, thread 0, flags 8"
+check threads-1088 "$wide cpu 0, tid 0, switches 0, thread 0, flags 0"
+# moved fields before the names: it must say so and stop, and give the places
+for gap in 72 394; do
+  echo "=== threads-$gap"
+  "$out/threads-$gap" tpwaiters > "$out/report" && say "a layout it cannot know was taken for good"
+  cat "$out/report"
+  grep -q 'nothing else is read' "$out/report" && ! grep -qE '^(==|threads: done|--)' "$out/report" ||
+    say "it should have stopped"
+done
+grep -q "the helper's name is at .*: 402\]" "$out/report" || say "the name should be found at 402"
 code=0; "$out/threads" no-such-process > "$out/none" || code=$?
-[ $code = 2 ] && grep -q 'no such process among' "$out/none" && grep -q " pid=$pid threads=7 comm=tpwaiters" "$out/none" ||
+[ $code = 2 ] && grep -q 'no such process among' "$out/none" &&
+  grep -q " pid=$pid threads=7 comm=tpwaiters" "$out/none" ||
   say "exit $code without the process: $(head -5 "$out/none")"
 [ $bad = 0 ] && echo "as expected"
 exit $bad
