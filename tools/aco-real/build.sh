@@ -8,7 +8,7 @@ file=src/amd/compiler/aco_optimizer_postRA.cpp; so=src/amd/vulkan/libvulkan_rade
 variant() { # NAME
   ninja -C "$build" $so $shim > "$kit/work/$1.log" 2>&1 || { grep -A8 -E "error|FAILED" "$kit/work/$1.log" | head -40; exit 1; }
   strip --strip-debug -o "$kit/$1.so" "$build/$so"; echo "built $1"; }
-variant base
+cp "$src/$file" "$kit/work/base.cpp"; variant base
 patch -d "$src" -p1 -s < "$rows/aco-postra-rows.patch"; cp "$src/$file" "$kit/work/new.cpp"; variant new
 python3 "$rows/break.py" "$kit/work/new.cpp" "$kit/work"
 for v in shadow shadow_first_pred no_merge; do cp "$kit/work/$v.cpp" "$src/$file"; variant $v; done
