@@ -1,0 +1,71 @@
+name: ACO with DXIL shaders
+on:
+  push:
+    branches: [aco-real]
+permissions:
+  contents: read
+concurrency:
+  group: aco-real-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      MESA: https://github.com/mpereiraesaa/PS5_Mesa.git
+      MESA_REV: 01d70579b8d410d6a482e36c6f184798ae4c83ad
+      SPIRV_REV: 5544e4080ad9d13863be6c2809b627a183d99c6e
+      DXC: https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2407/linux_dxc_2024_07_31.x86_64.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy ninja-build cmake glslang-tools bison flex libelf-dev zlib1g-dev pkg-config ccache \
+            llvm-18-dev clang-18 libclang-18-dev libclang-cpp18-dev libclc-18 libclc-18-dev libllvmspirvlib-18-dev spirv-tools
+          pip install --break-system-packages --quiet 'meson>=1.4' mako pyyaml packaging
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: aco-real-${{ github.run_id }}
+          restore-keys: aco-real-
+      - run: |
+          git init -q mesa && (cd mesa && git fetch -q --depth 1 "$MESA" "$MESA_REV" && git checkout -q FETCH_HEAD && python3 ../tools/aco-rows/device.py .)
+          git clone -q https://github.com/HansKristian-Work/dxil-spirv.git && cd dxil-spirv && git checkout -q "$SPIRV_REV" && git submodule update -q --init --recursive --depth 1
+          mkdir ../dxc && curl -sfL "$DXC" | tar xz -C ../dxc
+      - name: Configure
+        run: |
+          export PATH=$PATH:/usr/lib/llvm-18/bin
+          meson setup build mesa -Dbuildtype=debugoptimized -Db_ndebug=true -Doptimization=2 -Ddebug=false \
+            -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms= -Dradv-build-id=0123456789abcdef0123456789abcdef01234567 \
+            -Dllvm=enabled -Damd-use-llvm=false -Dtools=drm-shim -Dvideo-codecs= -Dvulkan-layers= \
+            -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
+            -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
+            -Dbuild-tests=false -Dallow-fallback-for=libdrm --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
+      - name: Build
+        run: bash tools/aco-real/build.sh mesa build dxil-spirv kit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kit
+          path: |
+            kit
+            !kit/work
+      - name: Compare with the translator's own test shaders
+        run: |
+          mkdir hlsl-out; chmod +x dxc/bin/dxc; export LD_LIBRARY_PATH=$PWD/dxc/lib
+          one() { case $1 in *.comp) t=cs;; *.frag) t=ps;; *.vert) t=vs;; esac; v=0; case $1 in *.sm66.*) v=6;; *.sm67.*) v=7;; *.sm69.*|*.bc.*|*.node.*|*.nvapi.*|*.nv-*) exit 0;; esac
+            e=; case $1 in *.native-fp16.*) e=-enable-16bit-types; [ $v = 0 ] && v=2;; esac
+            for m in $v 6; do dxc/bin/dxc -Qstrip_reflect -Qstrip_debug -Vd $e -T${t}_6_$m -Fo "hlsl-out/$(echo "$1" | sha1sum | cut -c1-16).dxil" "$1" > /dev/null 2>&1 && exit 0; done; exit 0; }
+          export -f one; find dxil-spirv/shaders -name '*.comp' -o -name '*.frag' -o -name '*.vert' | xargs -P4 -I{} bash -c 'one "$1"' _ {}
+          python3 kit/tools/aco-real/dxil.py extract dxil hlsl-out
+          JOBS=4 bash kit/tools/aco-real/run.sh kit dxil out 1000 20
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            kit/work/*.log
+            out/*/*.err
+            out/*/*.log
+            out/picked
+            out/untranslated
+          if-no-files-found: ignore

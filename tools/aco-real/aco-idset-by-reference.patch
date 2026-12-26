@@ -1,0 +1,33 @@
+From 674f51a417b5e95e71ee40898db8d40da3bcef35 Mon Sep 17 00:00:00 2001
+From: Grzegorz <trinityxsx@example.invalid>
+Date: Sat, 26 Dec 2026 13:20:43 +0100
+Subject: [PATCH] aco/util: don't copy the other set in IDSet::insert()
+
+The set was passed by value. A copy of a set takes its memory from the same
+buffer as the original, and compute_live_out() calls insert() with the live-in
+sets of the successors. So each call left a dead copy in the memory of the
+live-in sets, which is kept to the end of the compile.
+
+The code that the compiler makes does not change.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/amd/compiler/aco_util.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/amd/compiler/aco_util.h b/src/amd/compiler/aco_util.h
+index 82d754f..363e74c 100644
+--- a/src/amd/compiler/aco_util.h
++++ b/src/amd/compiler/aco_util.h
+@@ -491,7 +491,7 @@ struct IDSet {
+       return std::make_pair(Iterator{this, it, id}, true);
+    }
+ 
+-   bool insert(const IDSet other)
++   bool insert(const IDSet& other)
+    {
+       bool inserted = false;
+ 
+-- 
+2.53.0
+
