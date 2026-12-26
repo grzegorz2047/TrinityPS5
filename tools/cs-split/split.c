@@ -142,7 +142,7 @@ int main(int argc, char **argv)
    VkPhysicalDeviceTransformFeedbackFeaturesEXT fx = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, .transformFeedback = 1};
    VkPhysicalDeviceConditionalRenderingFeaturesEXT fc = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT, .pNext = &fx, .conditionalRendering = 1};
    VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &fc, .dynamicRendering = 1, .synchronization2 = 1};
-   VkPhysicalDeviceFeatures2 feat = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f13, .features.occlusionQueryPrecise = 1};
+   VkPhysicalDeviceFeatures2 feat = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f13, .features = {.occlusionQueryPrecise = 1, .sparseBinding = 1, .sparseResidencyBuffer = 1}};
    float prio = 1;
    VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &prio};
    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &feat, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
@@ -156,6 +156,38 @@ int main(int argc, char **argv)
    VkCommandBufferAllocateInfo ca = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1};
    OK(I(vkAllocateCommandBuffers)(dev, &ca, &cb));
    const int heap = !strcmp(which, "heap");
+   if (!strcmp(which, "sparse")) {
+      /* Fills of a new buffer, fills after a submission, a change, a take, and one of nothing. */
+      VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
+         .size = 4 << 20, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+      VkBuffer sb;
+      OK(I(vkCreateBuffer)(dev, &bci, NULL, &sb));
+      VkMemoryRequirements r;
+      I(vkGetBufferMemoryRequirements)(dev, sb, &r);
+      VkDeviceMemory m = memory(r);
+      const struct { uint32_t at, n; int binds; int submit; } step[] = {{0, 4, 1, 0}, {4, 4, 1, 1}, {6, 4, 1, 1}, {2, 2, 0, 1}, {2, 2, 0, 0}, {2, 1, 1, 0}};
+      for (int i = 0; i < 6; i++) {
+         VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+         VkSemaphore s;
+         OK(I(vkCreateSemaphore)(dev, &sci, NULL, &s));
+         if (step[i].submit) {
+            VkCommandBufferBeginInfo b = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            VkCommandBuffer c2;
+            OK(I(vkAllocateCommandBuffers)(dev, &ca, &c2));
+            OK(I(vkBeginCommandBuffer)(c2, &b));
+            OK(I(vkEndCommandBuffer)(c2));
+            VkSubmitInfo su = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &c2, .signalSemaphoreCount = 1, .pSignalSemaphores = &s};
+            OK(I(vkQueueSubmit)(queue, 1, &su, VK_NULL_HANDLE));
+         }
+         const uint64_t tile = 65536;
+         VkSparseMemoryBind b = {step[i].at * tile, step[i].n * tile, step[i].binds ? m : VK_NULL_HANDLE, step[i].at * tile};
+         VkSparseBufferMemoryBindInfo bb = {sb, 1, &b};
+         VkBindSparseInfo bs = {VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .waitSemaphoreCount = step[i].submit, .pWaitSemaphores = &s, .bufferBindCount = 1, .pBufferBinds = &bb};
+         OK(I(vkQueueBindSparse)(queue, 1, &bs, VK_NULL_HANDLE));
+         OK(I(vkQueueWaitIdle)(queue));
+      }
+      return 0;
+   }
    VkQueryPoolCreateInfo qp = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = heap ? n : 256};
    OK(I(vkCreateQueryPool)(dev, &qp, NULL, &stamps));
    VkQueryPool occl;

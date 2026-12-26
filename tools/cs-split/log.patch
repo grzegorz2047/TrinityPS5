@@ -51,8 +51,69 @@ index be614ac..5164cff 100644
  
     device->ws->cs_split(cs->b);
  
+diff --git a/src/amd/vulkan/radv_queue.c b/src/amd/vulkan/radv_queue.c
+index 415f2dc..f66cff1 100644
+--- a/src/amd/vulkan/radv_queue.c
++++ b/src/amd/vulkan/radv_queue.c
+@@ -187,19 +187,8 @@ radv_sparse_image_bind_memory(struct radv_device *device, const VkSparseImageMem
+ }
+ 
+ static VkResult
+-radv_queue_submit_bind_sparse_memory(struct radv_device *device, struct vk_queue_submit *submission)
++radv_queue_bind_sparse_memory(struct radv_device *device, struct vk_queue_submit *submission)
+ {
+-   const struct radv_physical_device *pdev = radv_device_physical(device);
+-
+-   /* Where a bind changes the mappings at once, the work the waits stand for
+-    * must be done with the old ones first. */
+-   if (pdev->info.has_sparse_cpu_binds && submission->wait_count &&
+-       (submission->buffer_bind_count || submission->image_opaque_bind_count || submission->image_bind_count)) {
+-      VkResult result = vk_sync_wait_many(&device->vk, submission->wait_count, submission->waits, 0, UINT64_MAX);
+-      if (result != VK_SUCCESS)
+-         return result;
+-   }
+-
+    for (uint32_t i = 0; i < submission->buffer_bind_count; ++i) {
+       VkResult result = radv_sparse_buffer_bind_memory(device, submission->buffer_binds + i);
+       if (result != VK_SUCCESS)
+@@ -221,6 +210,35 @@ radv_queue_submit_bind_sparse_memory(struct radv_device *device, struct vk_queue
+    return VK_SUCCESS;
+ }
+ 
++static VkResult
++radv_queue_submit_bind_sparse_memory(struct radv_device *device, struct vk_queue_submit *submission)
++{
++   const struct radv_physical_device *pdev = radv_device_physical(device);
++   struct radeon_winsys *ws = device->ws;
++
++   if (!submission->buffer_bind_count && !submission->image_opaque_bind_count && !submission->image_bind_count)
++      return VK_SUCCESS;
++
++   struct radeon_sparse_binds_note note = {0};
++   if (ws->sparse_binds_enter)
++      ws->sparse_binds_enter(ws, &note);
++
++   /* Where a bind changes the mappings at once, the work the waits stand for
++    * must be done with the old ones first. */
++   if (pdev->info.has_sparse_cpu_binds && submission->wait_count) {
++      VkResult result = vk_sync_wait_many(&device->vk, submission->wait_count, submission->waits, 0, UINT64_MAX);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   if (ws->sparse_binds_start)
++      ws->sparse_binds_start(ws, &note);
++   const VkResult result = radv_queue_bind_sparse_memory(device, submission);
++   if (ws->sparse_binds_end)
++      ws->sparse_binds_end(ws, &note);
++   return result;
++}
++
+ static VkResult
+ radv_queue_submit_empty(struct radv_queue *queue, struct vk_queue_submit *submission)
+ {
 diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
-index 531ff6b..7ce501e 100644
+index 531ff6b..b37942f 100644
 --- a/src/amd/vulkan/radv_radeon_winsys.h
 +++ b/src/amd/vulkan/radv_radeon_winsys.h
 @@ -175,6 +175,17 @@ struct radeon_winsys_bo {
@@ -73,7 +134,35 @@ index 531ff6b..7ce501e 100644
  struct radv_winsys_submit_info {
     enum amd_ip_type ip_type;
     int queue_index;
-@@ -312,6 +323,9 @@ struct radeon_winsys {
+@@ -225,6 +236,13 @@ enum radv_cs_dump_type {
+    RADV_CS_DUMP_TYPE_CTX_ROLLS,
+ };
+ 
++/* When a submission of sparse binds began to wait for earlier work and when it
++ * had waited, and the submissions made and done at the first of the two. */
++struct radeon_sparse_binds_note {
++   int64_t entered_ns, started_ns;
++   uint64_t submitted, completed;
++};
++
+ struct radeon_winsys {
+    void (*destroy)(struct radeon_winsys *ws);
+ 
+@@ -259,6 +277,13 @@ struct radeon_winsys {
+ 
+    VkResult (*buffer_virtual_bind)(struct radeon_winsys *ws, struct radeon_winsys_bo *parent, uint64_t offset,
+                                    uint64_t size, struct radeon_winsys_bo *bo, uint64_t bo_offset);
++   /* Around the wait for earlier work and the binds of a submission, where a
++    * bind changes the mappings at once (has_sparse_cpu_binds). For the winsys's
++    * messages only; NULL if it has none. The binds are between start and end,
++    * and those of one submission at a time are. */
++   void (*sparse_binds_enter)(struct radeon_winsys *ws, struct radeon_sparse_binds_note *note);
++   void (*sparse_binds_start)(struct radeon_winsys *ws, struct radeon_sparse_binds_note *note);
++   void (*sparse_binds_end)(struct radeon_winsys *ws, struct radeon_sparse_binds_note *note);
+ 
+    VkResult (*buffer_make_resident)(struct radeon_winsys *ws, struct radeon_winsys_bo *bo, bool resident);
+ 
+@@ -312,6 +337,9 @@ struct radeon_winsys {
      * re-emits all of its state after it. */
     bool (*cs_split_due)(struct ac_cmdbuf *cs);
     void (*cs_split)(struct ac_cmdbuf *cs);
@@ -83,8 +172,187 @@ index 531ff6b..7ce501e 100644
  
     /* Only for a winsys whose system software owns the tessellation factor
      * ring's registers (the PS5's); NULL otherwise. The ring a context's
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
+index 44e438a..7fe6951 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
+@@ -173,6 +173,8 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
+       bo->ws = ws;
+       bo->flags = flags;
+       bo->sparse = true;
++      bo->bound = calloc(BITSET_WORDS(DIV_ROUND_UP(bo->memory.bytes, RADV_PS5_PAGE_BYTES)), sizeof(BITSET_WORD));
++      bo->made_after = p_atomic_read(&ws->queue->submitted_seq);
+       bo->base.va = (uint64_t)(uintptr_t)bo->memory.cpu;
+       bo->base.size = size;
+       bo->base.is_local = true;
+@@ -238,6 +240,7 @@ radv_ps5_buffer_destroy(struct radeon_winsys *rws, struct radeon_winsys_bo *base
+       return;
+    if (bo->sparse) {
+       radv_ps5_memory_retire(ws->queue, &bo->memory, true);
++      free(bo->bound);
+       free(bo);
+       return;
+    }
+@@ -368,6 +371,139 @@ radv_ps5_buffer_get_metadata(struct radeon_winsys *rws, struct radeon_winsys_bo
+    *md = radv_ps5_bo(base)->metadata;
+ }
+ 
++/* What the submissions of sparse binds did. A piece is a run of pages mapped in
++ * one go: a fill puts memory where there was none, a change puts it where there
++ * was some, a take leaves none where there was some, and an empty one leaves
++ * none where there was none. */
++struct radv_ps5_sparse_stats {
++   int64_t since_ns;
++   uint32_t submissions, idle;
++   /* Submissions of nothing but fills and empty pieces, and submissions to
++    * resources made after the newest submission. */
++   uint32_t fill_only, fresh;
++   uint32_t fills, changes, takes, empties;
++   int64_t wait_ns, longest_ns, bind_ns, fill_only_wait_ns, fresh_wait_ns;
++   uint64_t behind;
++   uint32_t slow, slow_lines;
++};
++
++/* The submission whose binds are being made, and all since the last line.
++ * Held from the start to the end of a submission's binds. */
++static struct {
++   simple_mtx_t lock;
++   uint32_t fills, changes, takes, empties;
++   uint64_t oldest_made_after;
++   struct radv_ps5_sparse_stats stats;
++} radv_ps5_sparse = {.lock = SIMPLE_MTX_INITIALIZER};
++
++static void
++radv_ps5_sparse_binds_enter(struct radeon_winsys *rws, struct radeon_sparse_binds_note *note)
++{
++   struct radv_ps5_queue *const queue = radv_ps5_winsys(rws)->queue;
++   note->submitted = p_atomic_read(&queue->submitted_seq);
++   note->completed = radv_ps5_queue_poll(queue);
++   note->entered_ns = os_time_get_nano();
++}
++
++static void
++radv_ps5_sparse_binds_start(struct radeon_winsys *rws, struct radeon_sparse_binds_note *note)
++{
++   (void)rws;
++   note->started_ns = os_time_get_nano();
++   simple_mtx_lock(&radv_ps5_sparse.lock);
++   radv_ps5_sparse.fills = radv_ps5_sparse.changes = 0;
++   radv_ps5_sparse.takes = radv_ps5_sparse.empties = 0;
++   radv_ps5_sparse.oldest_made_after = UINT64_MAX;
++}
++
++/* Counts a piece and notes what its pages hold from now on. Where a bind failed
++ * they may hold either; they count as bound. */
++static void
++radv_ps5_sparse_note_piece(struct radv_ps5_bo *range, uint64_t offset, uint64_t size, bool binds, bool done)
++{
++   simple_mtx_assert_locked(&radv_ps5_sparse.lock);
++   radv_ps5_sparse.oldest_made_after = MIN2(radv_ps5_sparse.oldest_made_after, range->made_after);
++   if (!size)
++      return;
++   const int first = offset / RADV_PS5_PAGE_BYTES;
++   const int last = (offset + size - 1) / RADV_PS5_PAGE_BYTES;
++   const bool held = !range->bound || __bitset_test_range(range->bound, first, last);
++   if (binds)
++      held ? radv_ps5_sparse.changes++ : radv_ps5_sparse.fills++;
++   else
++      held ? radv_ps5_sparse.takes++ : radv_ps5_sparse.empties++;
++   if (!range->bound)
++      return;
++   if (binds || !done)
++      __bitset_set_range(range->bound, first, last);
++   else
++      __bitset_clear_range(range->bound, first, last);
++}
++
++static void
++radv_ps5_sparse_binds_end(struct radeon_winsys *rws, struct radeon_sparse_binds_note *note)
++{
++   (void)rws;
++   const int64_t done_at = os_time_get_nano();
++   const int64_t wait_ns = note->started_ns - note->entered_ns;
++   const int64_t bind_ns = done_at - note->started_ns;
++   const uint64_t behind = note->submitted - MIN2(note->submitted, note->completed);
++   const uint32_t fills = radv_ps5_sparse.fills, changes = radv_ps5_sparse.changes;
++   const uint32_t takes = radv_ps5_sparse.takes, empties = radv_ps5_sparse.empties;
++   const bool fill_only = !changes && !takes;
++   const bool fresh = radv_ps5_sparse.oldest_made_after >= note->submitted;
++
++   struct radv_ps5_sparse_stats *const stats = &radv_ps5_sparse.stats;
++   if (!stats->since_ns)
++      stats->since_ns = note->entered_ns;
++   stats->submissions++;
++   stats->idle += !behind;
++   stats->fills += fills;
++   stats->changes += changes;
++   stats->takes += takes;
++   stats->empties += empties;
++   stats->wait_ns += wait_ns;
++   stats->longest_ns = MAX2(stats->longest_ns, wait_ns);
++   stats->bind_ns += bind_ns;
++   stats->behind = MAX2(stats->behind, behind);
++   if (fill_only) {
++      stats->fill_only++;
++      stats->fill_only_wait_ns += wait_ns;
++   }
++   if (fresh) {
++      stats->fresh++;
++      stats->fresh_wait_ns += wait_ns;
++   }
++   const bool slow = wait_ns + bind_ns > RADV_PS5_SLOW_NS;
++   if (slow)
++      stats->slow++;
++   const bool tell_slow = slow && stats->slow_lines < RADV_PS5_SLOW_LINES;
++   if (tell_slow)
++      stats->slow_lines++;
++   const struct radv_ps5_sparse_stats told = *stats;
++   const bool tell = done_at - stats->since_ns >= RADV_PS5_STATS_NS;
++   if (tell)
++      *stats = (struct radv_ps5_sparse_stats){.since_ns = done_at, .slow_lines = stats->slow_lines};
++   simple_mtx_unlock(&radv_ps5_sparse.lock);
++
++   if (tell_slow) {
++      fprintf(stderr,
++              "radv/ps5: slow_sparse ms: wait=%.1f bind=%.1f behind=%" PRIu64 " (at %" PRIu64 " of %" PRIu64
++              ") fills=%u changes=%u takes=%u empty=%u%s%s\n",
++              wait_ns / 1e6, bind_ns / 1e6, behind, note->completed, note->submitted, fills, changes, takes, empties,
++              fresh ? " fresh" : "", told.slow_lines == RADV_PS5_SLOW_LINES ? " (the last such line)" : "");
++   }
++   if (tell) {
++      fprintf(stderr,
++              "radv/ps5: sparse_binds s=%.0f submissions=%u idle=%u wait_ms=%.0f longest_ms=%.1f bind_ms=%.0f "
++              "fill_only=%u (wait_ms=%.0f) fresh=%u (wait_ms=%.0f) fills=%u changes=%u takes=%u empty=%u "
++              "most_behind=%" PRIu64 " slow=%u\n",
++              (done_at - told.since_ns) / 1e9, told.submissions, told.idle, told.wait_ns / 1e6, told.longest_ns / 1e6,
++              told.bind_ns / 1e6, told.fill_only, told.fill_only_wait_ns / 1e6, told.fresh, told.fresh_wait_ns / 1e6,
++              told.fills, told.changes, told.takes, told.empties, told.behind, told.slow);
++   }
++}
++
+ static VkResult
+ radv_ps5_buffer_virtual_bind(struct radeon_winsys *rws, struct radeon_winsys_bo *parent, uint64_t offset,
+                              uint64_t size, struct radeon_winsys_bo *bo, uint64_t bo_offset)
+@@ -379,6 +515,7 @@ radv_ps5_buffer_virtual_bind(struct radeon_winsys *rws, struct radeon_winsys_bo
+    uint8_t *const at = (uint8_t *)range->memory.cpu + offset;
+    const bool done = bo ? radv_ps5_vrange_bind(at, size, &radv_ps5_bo(bo)->memory, bo_offset)
+                         : radv_ps5_vrange_unbind(at, size);
++   radv_ps5_sparse_note_piece(range, offset, size, bo != NULL, done);
+    if (!done)
+       fprintf(stderr, "radv/ps5: sparse %s of %" PRIu64 " bytes at %p failed\n", bo ? "bind" : "unbind", size,
+               (void *)at);
+@@ -430,6 +567,9 @@ radv_ps5_bo_init_functions(struct radv_ps5_winsys *ws)
+    ws->base.buffer_set_metadata = radv_ps5_buffer_set_metadata;
+    ws->base.buffer_get_metadata = radv_ps5_buffer_get_metadata;
+    ws->base.buffer_virtual_bind = radv_ps5_buffer_virtual_bind;
++   ws->base.sparse_binds_enter = radv_ps5_sparse_binds_enter;
++   ws->base.sparse_binds_start = radv_ps5_sparse_binds_start;
++   ws->base.sparse_binds_end = radv_ps5_sparse_binds_end;
+    ws->base.buffer_make_resident = radv_ps5_buffer_make_resident;
+    ws->base.bo_wait_for_idle = radv_ps5_bo_wait_for_idle;
+    ws->base.dump_bo_ranges = radv_ps5_dump_bo_ranges;
 diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
-index eeb9e74..288f09d 100644
+index eeb9e74..7fc035e 100644
 --- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 +++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 @@ -6,6 +6,7 @@
@@ -234,7 +502,7 @@ index eeb9e74..288f09d 100644
                                  }));
  }
  
-@@ -522,6 +568,33 @@ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)
+@@ -522,6 +568,27 @@ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)
     return at;
  }
  
@@ -259,16 +527,10 @@ index eeb9e74..288f09d 100644
 +   return buf;
 +}
 +
-+/* A submission that took this long, anywhere but in waiting for its waits to
-+ * be submitted, gets a line of its own, up to a number of lines. */
-+#define RADV_PS5_SLOW_SUBMIT_NS (INT64_C(50) * 1000000)
-+#define RADV_PS5_SLOW_SUBMIT_LINES 5000
-+#define RADV_PS5_STATS_NS (INT64_C(60) * 1000000000)
-+
  static VkResult
  radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_submit_info *submit, uint32_t wait_count,
                     const struct vk_sync_wait *waits, uint32_t signal_count, const struct vk_sync_signal *signals)
-@@ -538,16 +611,23 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+@@ -538,16 +605,23 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
  
     /* Waits need only their signals submitted: this queue runs in order. */
     uint64_t depends = 0;
@@ -292,7 +554,7 @@ index eeb9e74..288f09d 100644
        const int set = radv_ps5_set_tess_factor_ring(ctx->tess_factor_ring_va, ctx->tess_factor_ring_size);
        if (set != 0)
           fprintf(stderr, "radv/ps5: sceAgcDriverSetTFRing(0x%llx, %u) failed: 0x%08x\n",
-@@ -591,8 +671,10 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+@@ -591,8 +665,10 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
        for (unsigned p = first; p < end; p++) {
           struct radv_ps5_cs_chunk *const piece = util_dynarray_element(&pieces, struct radv_ps5_cs_chunk, p);
           if (p == first || piece->starts_submission)
@@ -305,7 +567,7 @@ index eeb9e74..288f09d 100644
        }
     }
  
-@@ -601,11 +683,14 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+@@ -601,11 +677,14 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
     const uint32_t room = RADV_PS5_SUBMIT_MAX_DW - RADV_PS5_COMPLETION_WORDS;
     uint32_t count = preamble_words + RADV_PS5_COMPLETION_WORDS;
     uint32_t fill = preamble_words;
@@ -323,7 +585,7 @@ index eeb9e74..288f09d 100644
        if (fill > preamble_words && fill + unit->words > room) {
           unit->starts_part = true;
           count += preamble_words;
-@@ -615,14 +700,23 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+@@ -615,14 +694,23 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
        count += unit->words;
     }
  
@@ -349,7 +611,7 @@ index eeb9e74..288f09d 100644
        return VK_ERROR_DEVICE_LOST;
     }
  
-@@ -651,6 +745,7 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+@@ -651,6 +739,7 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
     util_dynarray_fini(&units);
  
     p_atomic_set(&queue->submitted_seq, seq);
@@ -357,7 +619,7 @@ index eeb9e74..288f09d 100644
     int submitted = 0;
     const unsigned parts = util_dynarray_num_elements(&starts, uint32_t);
     for (unsigned i = 0; i < parts && submitted == 0; i++) {
-@@ -659,7 +754,53 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+@@ -659,7 +748,54 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
        submitted = radv_ps5_submit(words + start, end - start, queue->marker, (uint32_t)seq);
     }
     util_dynarray_fini(&starts);
@@ -376,10 +638,10 @@ index eeb9e74..288f09d 100644
 +      stats->unit_put_off = largest.put_off;
 +      stats->unit_seq = seq;
 +   }
-+   const bool slow = done_at - lock_at > RADV_PS5_SLOW_SUBMIT_NS;
++   const bool slow = done_at - lock_at > RADV_PS5_SLOW_NS;
 +   if (slow)
 +      stats->slow++;
-+   const bool tell_slow = slow && stats->slow_lines < RADV_PS5_SLOW_SUBMIT_LINES;
++   const bool tell_slow = slow && stats->slow_lines < RADV_PS5_SLOW_LINES;
 +   if (tell_slow)
 +      stats->slow_lines++;
 +   const struct radv_ps5_submit_stats told = *stats;
@@ -396,8 +658,9 @@ index eeb9e74..288f09d 100644
 +              " completed=%" PRIu64 "%s\n",
 +              seq, submit->queue_index, count, parts, (lock_at - entered_at) / 1e6, (locked_at - lock_at) / 1e6,
 +              claim.tess_ns / 1e6, (claim_at - locked_at - claim.tess_ns) / 1e6, claim.free_ns / 1e6,
-+              claim.record_ns / 1e6, claim.ring_ns / 1e6, claim.memory_ns / 1e6, (copied_at - claimed_at) / 1e6, (done_at - copied_at) / 1e6, claim.waited_for, completed,
-+              told.slow_lines == RADV_PS5_SLOW_SUBMIT_LINES ? " (the last such line)" : "");
++              claim.record_ns / 1e6, claim.ring_ns / 1e6, claim.memory_ns / 1e6, (copied_at - claimed_at) / 1e6,
++              (done_at - copied_at) / 1e6, claim.waited_for, completed,
++              told.slow_lines == RADV_PS5_SLOW_LINES ? " (the last such line)" : "");
 +   }
 +   if (tell) {
 +      fprintf(stderr,
@@ -411,27 +674,35 @@ index eeb9e74..288f09d 100644
     if (submitted != 0) {
        fprintf(stderr, "radv/ps5: sceAgcDriverSubmitDcb failed: 0x%08x\n", (unsigned)submitted);
        return VK_ERROR_DEVICE_LOST;
-@@ -692,4 +833,5 @@ radv_ps5_cs_init_functions(struct radv_ps5_winsys *ws)
+@@ -692,4 +828,5 @@ radv_ps5_cs_init_functions(struct radv_ps5_winsys *ws)
     ws->base.cs_pad = radv_ps5_cs_pad;
     ws->base.cs_split_due = radv_ps5_cs_split_due;
     ws->base.cs_split = radv_ps5_cs_split;
 +   ws->base.cs_split_put_off = radv_ps5_cs_split_put_off;
  }
 diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
-index 8489a27..598251b 100644
+index 8489a27..0c81026 100644
 --- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
 +++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
-@@ -37,6 +37,22 @@ struct radv_ps5_in_flight {
+@@ -37,6 +37,30 @@ struct radv_ps5_in_flight {
     struct radv_ps5_memory dedicated;
  };
  
++/* A submission that took this long, anywhere but in waiting for its waits to be
++ * submitted, gets a line of its own, up to a number of lines; so does one of
++ * sparse binds, its waits included. All of them get a line together now and
++ * then. */
++#define RADV_PS5_SLOW_NS (INT64_C(50) * 1000000)
++#define RADV_PS5_SLOW_LINES 5000
++#define RADV_PS5_STATS_NS (INT64_C(60) * 1000000000)
++
 +/* What the submissions since the last line about them held, for the log
 + * (submit_lock). */
 +struct radv_ps5_submit_stats {
 +   int64_t since_ns;
 +   uint32_t submissions, parts;
 +   /* Units longer than RADV_PS5_SPLIT_LATE_DW, and submissions slower than
-+    * RADV_PS5_SLOW_SUBMIT_NS. */
++    * RADV_PS5_SLOW_NS. */
 +   uint32_t late, slow;
 +   /* The most words between two splits, of which submission, and why its
 +    * splits were put off; the most words of a submission. */
@@ -444,7 +715,7 @@ index 8489a27..598251b 100644
  /* The GPU queue, shared by every winsys in the process: each VkDevice gets a
   * winsys of its own, but they all submit to the one queue, so the sequence
   * numbers, the marker and the ring are the process's. */
-@@ -63,6 +79,8 @@ struct radv_ps5_queue {
+@@ -63,6 +87,8 @@ struct radv_ps5_queue {
     uint32_t tess_factor_ring_size;
     bool hs_offchip_param_set;
  
@@ -453,7 +724,20 @@ index 8489a27..598251b 100644
     /* Waiters for a sync object to be submitted for signalling. */
     mtx_t sync_lock;
     cnd_t sync_cond;
-@@ -124,6 +142,8 @@ struct radv_ps5_cs_chunk {
+@@ -106,6 +132,12 @@ struct radv_ps5_bo {
+    /* Host memory the application owns (buffer_from_ptr), which the buffer
+     * does not free. */
+    bool imported;
++   /* For the log about sparse binds: a bit for each page of a sparse resource
++    * with memory bound (NULL if there was no memory for it), and the newest
++    * submission when the resource was made. No submission up to that one can
++    * use it. */
++   BITSET_WORD *bound;
++   uint64_t made_after;
+ };
+ 
+ static inline struct radv_ps5_bo *
+@@ -124,6 +156,8 @@ struct radv_ps5_cs_chunk {
     /* The chunk starts at a split (cs_split): an AGC submission may begin with
      * it, after the preamble. */
     bool starts_submission;
@@ -462,7 +746,7 @@ index 8489a27..598251b 100644
  };
  
  struct radv_ps5_cs {
-@@ -139,6 +159,8 @@ struct radv_ps5_cs {
+@@ -139,6 +173,8 @@ struct radv_ps5_cs {
      * split (or the start) is. */
     bool buf_starts_submission;
     uint32_t split_at;
