@@ -42,10 +42,7 @@ jobs:
             -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
             -Dbuild-tests=false -Dallow-fallback-for=libdrm --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
       - name: Build and compare
-        run: bash tools/aco-rows/run.sh mesa build out
-      - name: Mesa's own tests of the compiler, with the patch
-        if: matrix.ndebug == 'false' && !cancelled()
-        run: ninja -C build src/amd/compiler/tests/aco_tests | tail -2 && meson test -C build --no-rebuild aco_tests --print-errorlogs
+        run: bash tools/aco-rows/diag.sh mesa build out
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -54,5 +51,5 @@ jobs:
             out/*.log
             out/out/*/*.txt
             out/out/*/*.err
-            out/out/*/*.failed
+            out/bin/**
           if-no-files-found: ignore

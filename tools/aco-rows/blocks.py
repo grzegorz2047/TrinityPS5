@@ -17,7 +17,7 @@ def read(variant):
         names = dict(zip(pcs, lines[::2]))
     shaders = {}
     for name, peak, size, stack in rows:
-        path = [re.sub(r"\(.*", "", names[pc]) for pc in stack]
+        path = [re.sub(r"\(.*", "", names[pc].replace("(anonymous namespace)::", "")) for pc in stack]
         owner = next((f for f in path if not skip.search(f)), "?")
         shaders.setdefault(name, (peak, []))[1].append((size, owner))
     return {n: (p, sorted(b, reverse=True)) for n, (p, b) in shaders.items()}
