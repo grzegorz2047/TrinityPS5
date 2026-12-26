@@ -32,7 +32,7 @@
  *   4. All threads of the process, twice, and those of others that may matter.
  *
  * Usage: threads [start of the process's name]. A payload gets no arguments; then it looks for DEFAULT_NAME.
- * Ends with 0; 1: the layout is not known; 2: no such process; 3: there is one, but no list of its threads.
+ * Ends with 0; 1: the layout is not known; 2: no such process; 3: there is one, but the list of its threads is incomplete.
  * The same source builds for the console with the payload SDK and for FreeBSD, where the test runs.
  */
 #include <sys/param.h>
@@ -48,6 +48,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef DEFAULT_NAME
@@ -85,19 +86,23 @@ enum { UNKNOWN = -1, MOST_EXTRA = 64 };
 static struct {
     int cpu, tid, switches, thread, flags;
 } moved = {UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN};
+static size_t learnt_size; /* of the records it was learnt from */
 static int channels_hidden, times_known;
 
 /* The questions that may give threads. The first two are for all processes. */
 enum { ALL_WAYS = 2 };
 static const struct way {
     int kind;
-    enum { NOTHING, PID, UID, GID } by;
+    enum { NOTHING, PID, UID, RUID, GID, GROUP, SESSION } by;
 } ways[] = {
     {KERN_PROC_ALL, NOTHING},
     {KERN_PROC_PROC | KERN_PROC_INC_THREAD, NOTHING},
     {KERN_PROC_PID | KERN_PROC_INC_THREAD, PID},
     {KERN_PROC_UID | KERN_PROC_INC_THREAD, UID},
+    {KERN_PROC_RUID | KERN_PROC_INC_THREAD, RUID},
     {KERN_PROC_RGID | KERN_PROC_INC_THREAD, GID},
+    {KERN_PROC_PGRP | KERN_PROC_INC_THREAD, GROUP},
+    {KERN_PROC_SESSION | KERN_PROC_INC_THREAD, SESSION},
 };
 static const struct way *way; /* the one that is used */
 
@@ -144,6 +149,7 @@ static void widen(struct raw *raw)
 /* For the test: answers that another kernel might give. */
 static void edit(struct raw *raw, int kind)
 {
+    static int edited;
     size_t kept = 0;
     int last = -1;
 
@@ -157,6 +163,13 @@ static void edit(struct raw *raw, int kind)
             k->ki_tid += 7; /* the numbers of threads are others than a program is told */
         if (kind == KERN_PROC_ALL && strchr(TEST_EDIT, 'o') && k->ki_pid != getpid())
             continue; /* a program sees its own threads only */
+        if (kind == KERN_PROC_PROC && strchr(TEST_EDIT, 'f') && k->ki_pid == getpid() && !edited) {
+            k->ki_stat = SRUN; /* the first thread is the one that asks: seen so once, then no more */
+            k->ki_wmesg[0] = 0;
+            edited = 1;
+        }
+        if (kind == KERN_PROC_ALL && strchr(TEST_EDIT, 'l') && k->ki_pid != getpid() && k->ki_pid == last)
+            continue; /* only one thread of others */
         if (kind == KERN_PROC_ALL && strchr(TEST_EDIT, 'p') && k->ki_pid == last)
             continue; /* "all" is one record for each process */
         last = k->ki_pid;
@@ -198,6 +211,7 @@ static int ask(const char *what, int kind, int argument, struct raw *out)
             out->at = buffer;
             out->size = (size_t)record;
             out->count = size / out->size;
+            printf("  got %zu records\n", out->count);
 #ifdef TEST_EDIT
             edit(out, kind);
 #endif
@@ -259,10 +273,19 @@ static void keep_only(struct raw *raw, int pid)
 static int ask_threads(const char *what, const struct kinfo_proc *of, struct raw *out)
 {
     const int pid = of ? of->ki_pid : getpid();
-    const int argument = way->by == PID   ? pid
-                         : way->by == UID ? (int)(of ? of->ki_uid : geteuid())
-                         : way->by == GID ? (int)(of ? of->ki_rgid : getgid())
-                                          : 0;
+    int argument = 0;
+
+    switch (way->by) {
+    case NOTHING: break;
+    case PID: argument = pid; break;
+    case UID: argument = (int)(of ? of->ki_uid : geteuid()); break;
+    case RUID: argument = (int)(of ? of->ki_ruid : getuid()); break;
+    case GID: argument = (int)(of ? of->ki_rgid : getgid()); break;
+    case GROUP: argument = of ? of->ki_pgid : getpgrp(); break;
+    case SESSION: argument = of ? of->ki_sid : getsid(0); break;
+    }
+    if (of)
+        printf("for pid=%d, ", pid);
     if (ask(what, way->kind, argument, out))
         return -1;
     keep_only(out, pid);
@@ -349,32 +372,51 @@ static int processes_failed;
 static void *ask_processes(void *unused)
 {
     (void)unused;
-    usleep(1300 * 1000); /* so that the first thread has slept for a second */
+    usleep(1300 * 1000); /* so that the thread that sleeps has done so for a second */
     processes_failed = ask("the processes", KERN_PROC_PROC, 0, &processes);
     return NULL;
 }
 
-/*
- * Asks for the processes. Such a record tells of the first thread of the process, and this program's own first thread
- * sleeps meanwhile: so its own record proves the fields up to ki_comm, before a word is said about another process.
- */
-static int prove(void)
+static void *sleeper(void *unused)
 {
-    const int pid = getpid(), parent = getppid();
-    pthread_t made;
-    size_t own = 0;
-    int wrong = 0;
-    struct kinfo_proc k;
+    (void)unused;
+    for (;;)
+        sleep(1000);
+    return NULL;
+}
 
-    pthread_set_name_np(pthread_self(), main_name);
-    if (pthread_create(&made, NULL, ask_processes, NULL)) {
+/*
+ * Asks for the processes. Such a record tells of the first thread of a process. That is the one that sleeps here: this
+ * program's own first one, or, should the kernel put new threads first, a new one.
+ */
+static int ask_while_first_sleeps(int new_first)
+{
+    pthread_t made;
+
+    forget(&processes);
+    pthread_set_name_np(pthread_self(), new_first ? "threads-asks" : main_name);
+    if (pthread_create(&made, NULL, new_first ? sleeper : ask_processes, NULL)) {
         printf("a thread did not start\n");
         return -1;
     }
-    sleep(3);
-    pthread_join(made, NULL);
-    if (processes_failed)
-        return -1;
+    if (new_first) {
+        pthread_set_name_np(made, main_name);
+        ask_processes(NULL);
+    } else {
+        sleep(3);
+        pthread_join(made, NULL);
+    }
+    return processes_failed;
+}
+
+/* Its own record proves the fields up to ki_comm, before a word is said about another process. */
+static int check_own_record(void)
+{
+    const int pid = getpid(), parent = getppid();
+    size_t own = 0, unnamed = 0;
+    int wrong = 0;
+    struct kinfo_proc k;
+
     while (own < processes.count && pid_of(&processes, own) != pid)
         own++;
     if (own == processes.count) {
@@ -389,20 +431,30 @@ static int prove(void)
     }
     memset(&k, 0, sizeof(k));
     memcpy(&k, processes.at + own * processes.size, offsetof(struct kinfo_proc, ki_emul));
-    printf("  own first thread: parent=%d state=%d wait=\"%.*s\" for=%us name=%.*s\n", k.ki_ppid, k.ki_stat, WMESGLEN,
-           k.ki_wmesg, k.ki_slptime, TDNAMLEN, k.ki_tdname);
-    if (k.ki_ppid != parent && k.ki_ppid != getppid()) {
-        printf("  the parent should be %d\n", parent);
-        wrong++;
-    }
-    if (k.ki_stat != SSLEEP || k.ki_wmesg[0] <= ' ' || k.ki_wmesg[0] > '~' || k.ki_lockname[0]) {
+    printf("  own first thread: parent=%d state=%d wait=\"%.*s\" for=%us name=%.*s comm=%.*s\n", k.ki_ppid, k.ki_stat,
+           WMESGLEN, k.ki_wmesg, k.ki_slptime, TDNAMLEN, k.ki_tdname, COMMLEN, k.ki_comm);
+    if (k.ki_stat != SSLEEP || k.ki_wmesg[0] <= ' ' || k.ki_wmesg[0] > '~' || k.ki_lockname[0] ||
+        (strncmp(k.ki_wmesg, "nanslp", WMESGLEN) && places(&processes, own, "", "nanslp", 6, 0))) {
         printf("  a thread that sleeps does not look like one\n");
         wrong++;
     }
-    if (strncmp(k.ki_tdname, main_name, TDNAMLEN)) {
+    const int named = !strncmp(k.ki_tdname, main_name, TDNAMLEN);
+    if (!named) {
         const int elsewhere = !!places(&processes, own, "", main_name, sizeof(main_name) - 1, 0);
         printf("  the thread's name is %s\n", elsewhere ? "in another place" : "not in the record");
         wrong += elsewhere;
+    }
+    if (k.ki_ppid != parent && k.ki_ppid != getppid()) {
+        printf("  the parent should be %d%s\n", parent, named ? "; the rest fits, so this is not taken for a fault" : "");
+        wrong += !named;
+    }
+    for (size_t i = 0; i < processes.count; i++) {
+        const char c = processes.at[i * processes.size + offsetof(struct kinfo_proc, ki_comm)];
+        unnamed += c < ' ' || c > '~';
+    }
+    if (unnamed > processes.count / 10) {
+        printf("  %zu of %zu processes have no name where it should be\n", unnamed, processes.count);
+        wrong++;
     }
     channels_hidden = !k.ki_wchan;
     times_known = k.ki_slptime >= 1 && k.ki_slptime <= 60;
@@ -410,12 +462,22 @@ static int prove(void)
            times_known ? "right" : "not right");
     if (!wrong)
         return 0;
-    printf("  nothing is said about other processes, for the layout is not known\n");
     places(&processes, own, "the process number", &pid, sizeof(pid), 1);
     places(&processes, own, "the parent's number", &parent, sizeof(parent), 1);
     places(&processes, own, "the thread's name", main_name, sizeof(main_name) - 1, 1);
     places(&processes, own, "\"nanslp\"", "nanslp", 6, 1);
     dump_own(&processes, own);
+    return -1;
+}
+
+static int prove(void)
+{
+    if (!ask_while_first_sleeps(0) && !check_own_record())
+        return 0;
+    printf("once more, with a new thread that sleeps while this one asks\n");
+    if (!ask_while_first_sleeps(1) && !check_own_record())
+        return 0;
+    printf("  nothing is said about other processes, for the layout is not known\n");
     return -1;
 }
 
@@ -443,11 +505,11 @@ static void choose(const struct kinfo_proc *target)
                 printf("  %zu records of this program\n", own);
             }
             forget(&raw);
-            if (own >= 2 && target && !ask_threads("the threads of the process", target, &raw))
+            if (target && !ask_threads("the threads of the process", target, &raw))
                 of_target = raw.count;
         }
         forget(&raw);
-        if (own < 2 || !others || (target && !of_target))
+        if ((own < 2 && of_target < 2) || !others || (target && !of_target))
             way = NULL;
     }
     if (way)
@@ -472,18 +534,23 @@ static size_t record_of(const struct raw *own, int tid, int by)
  */
 static void learn(void)
 {
-    enum { SLEEPS = 1100, IN_MEMORY = 4 }; /* of 1 ms */
+    enum { IN_MEMORY = 4 };
     const size_t threads = offsetof(struct kinfo_proc, ki_numthreads);
     const size_t switched = offsetof(struct kinfo_proc, ki_rusage.ru_nvcsw);
     const size_t thread = offsetof(struct kinfo_proc, ki_tdaddr), flags = offsetof(struct kinfo_proc, ki_tdflags);
     const int own_tid = pthread_getthreadid_np();
     struct raw before, after = {0};
-    int n = 0;
+    struct timespec start, now;
+    int n = 0, sleeps = 0;
 
     if (!way || ask_threads("this program's own threads", NULL, &before))
         return;
-    for (int i = 0; i < SLEEPS; i++)
+    printf("  sleeping shortly, for up to 3 s\n");
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    do {
         usleep(1000);
+        clock_gettime(CLOCK_MONOTONIC, &now);
+    } while (++sleeps < 1100 && now.tv_sec - start.tv_sec < 3);
     if (!ask_threads("them again", NULL, &after) && after.count && before.size == after.size) {
         const int extra = (int)(after.size - sizeof(struct kinfo_proc));
         size_t own = after.count, was = 0, other = after.count;
@@ -505,7 +572,7 @@ static void learn(void)
             const unsigned long running = (unsigned long)word(&after, own, flags + by);
             const unsigned long asleep = (unsigned long)word(&after, other, flags + by);
             int addresses = 1;
-            if (more >= SLEEPS && more < 10 * SLEEPS)
+            if (more >= sleeps && more < 10L * sleeps + 100)
                 fits(&moved.switches, &n, by);
             if ((running & (IN_MEMORY | TDF_SINTR)) == IN_MEMORY && !(running >> 32) && !(asleep >> 32) &&
                 (asleep & (IN_MEMORY | TDF_SINTR)) == (IN_MEMORY | TDF_SINTR))
@@ -518,6 +585,7 @@ static void learn(void)
             if (addresses)
                 fits(&moved.thread, &thread_fits, by);
         }
+        learnt_size = after.size;
         /* What lies before a field that has not moved has not moved either. */
         if (moved.tid == 0)
             moved.cpu = 0;
@@ -616,22 +684,36 @@ static void print_thread(const struct kinfo_proc *k, const struct list *before)
     printf(" name=%.*s%.*s\n", TDNAMLEN, k->ki_tdname, (int)sizeof(k->ki_moretdname) - 1, k->ki_moretdname);
 }
 
-/* Does a thread of the process wait for the same thing? Not for sleeps by the clock: those on a CPU all share one. */
+/* 2: a thread of the process waits for the same thing, 1: for a lock of the same name. Not for sleeps by the clock: those on a CPU all share one. */
 static int same_wait(const struct list *l, int pid, const struct kinfo_proc *k)
 {
     if (waits_for(k, "nanslp") || waits_for(k, "pause"))
         return 0;
+    int same = 0;
     for (size_t i = 0; i < l->count; i++) {
         const struct kinfo_proc *own = &l->at[i];
         if (own->ki_pid != pid)
             continue;
         if (k->ki_wchan && own->ki_wchan == k->ki_wchan && !strncmp(own->ki_wmesg, k->ki_wmesg, WMESGLEN))
-            return 1;
+            return 2;
         if ((k->ki_kiflag & KI_LOCKBLOCK) && (own->ki_kiflag & KI_LOCKBLOCK) &&
             !strncmp(own->ki_lockname, k->ki_lockname, LOCKNAMELEN))
-            return 1;
+            same = 1;
     }
-    return 0;
+    return same;
+}
+
+static int print_sample(const struct kinfo_proc *of, const struct list *sample, const struct list *before)
+{
+    const int all = moved.tid == UNKNOWN || !sample->count ? 0 : sample->at[0].ki_numthreads;
+
+    printf("-- pid=%d: %zu threads%s\n", of->ki_pid, sample->count, before ? ", ran= and switched= since the first time" : "");
+    for (size_t i = 0; i < sample->count; i++)
+        print_thread(&sample->at[i], before);
+    if (sample->count && (!all || (size_t)all == sample->count))
+        return 0;
+    printf("  INCOMPLETE: the process has %d threads\n", all);
+    return -1;
 }
 
 /* Each sample is printed at once, for the kernel may not come back from the next question. */
@@ -639,31 +721,25 @@ static int print_process(const struct kinfo_proc *of)
 {
     struct list first = {0}, second = {0};
     struct raw raw;
+    int bad;
 
-    if (ask_threads("the threads of the process", of, &raw))
+    if (ask_threads("its threads", of, &raw))
         return -1;
-    const int bad = convert(&raw, &first);
+    bad = convert(&raw, &first);
     forget(&raw);
-    if (bad || !first.count) {
-        printf("  none are given\n");
-        free(first.at);
-        return -1;
-    }
-    printf("-- pid=%d: %zu threads\n", of->ki_pid, first.count);
-    for (size_t i = 0; i < first.count; i++)
-        print_thread(&first.at[i], NULL);
+    if (!bad)
+        bad = print_sample(of, &first, NULL);
     usleep(PAUSE_US);
-    if (!ask_threads("them again", of, &raw)) {
-        if (!convert(&raw, &second)) {
-            printf("-- pid=%d: %zu threads, ran= and switched= since the first time\n", of->ki_pid, second.count);
-            for (size_t i = 0; i < second.count; i++)
-                print_thread(&second.at[i], &first);
-        }
+    if (ask_threads("its threads again", of, &raw)) {
+        bad = -1;
+    } else {
+        if (convert(&raw, &second) || print_sample(of, &second, &first))
+            bad = -1;
         forget(&raw);
     }
     free(first.at);
     free(second.at);
-    return 0;
+    return bad;
 }
 
 /* The holder of a lock may be in another process, such as the one that serves files. */
@@ -679,7 +755,8 @@ static void print_others(const struct list *all, int pid)
         if (k->ki_pid == pid || k->ki_pid == getpid() ||
             !(same || locked || running || (!system && (no_signal(k) > 0 || waits_for(k, "lockf")))))
             continue;
-        printf("%s pid=%d comm=%.*s ", same ? "SAME WAIT" : "other", k->ki_pid, COMMLEN, k->ki_comm);
+        printf("%s pid=%d comm=%.*s ", same == 2 ? "SAME WAIT" : same ? "SAME LOCK NAME" : "other",
+               k->ki_pid, COMMLEN, k->ki_comm);
         print_thread(k, NULL);
     }
 }
@@ -689,28 +766,51 @@ static int is_target(const struct kinfo_proc *k, const char *name)
     return k->ki_pid != getpid() && !strncmp(k->ki_comm, name, strlen(name));
 }
 
+/* If none has the name: the one with the most threads, for a payload cannot be told another name. */
+static void print_largest(const struct list *known, const struct list *all)
+{
+    const struct kinfo_proc *largest = NULL;
+    size_t most = 0;
+
+    for (size_t i = 0; i < known->count; i++) {
+        size_t threads = 0;
+        for (size_t j = 0; j < all->count; j++)
+            threads += all->at[j].ki_pid == known->at[i].ki_pid;
+        if (threads > most && !(known->at[i].ki_flag & P_SYSTEM) && known->at[i].ki_pid != getpid()) {
+            most = threads;
+            largest = &known->at[i];
+        }
+    }
+    if (!largest)
+        return;
+    printf("== NOT the one looked for, only the largest: pid=%d comm=%.*s\n", largest->ki_pid, COMMLEN, largest->ki_comm);
+    for (size_t j = 0; j < all->count; j++)
+        if (all->at[j].ki_pid == largest->ki_pid)
+            print_thread(&all->at[j], NULL);
+}
+
 int main(int argc, char **argv)
 {
     const char *name = argc > 1 && argv[1][0] ? argv[1] : DEFAULT_NAME;
     const struct kinfo_proc *target = NULL;
-    struct list known, all = {0};
+    struct list early, known, all = {0};
     struct raw raw;
     pthread_t made;
     int missing = 0;
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     printf("threads: asks only, changes nothing in other processes; looks for %s\n", name);
-    if (prove() || convert(&processes, &known))
+    if (prove() || convert(&processes, &early))
         return 1;
-    for (size_t i = 0; i < known.count; i++)
-        if (is_target(&known.at[i], name)) {
-            target = &known.at[i];
+    for (size_t i = 0; i < early.count; i++)
+        if (is_target(&early.at[i], name)) {
+            target = &early.at[i];
             printf("== pid=%d comm=%.*s state=%s flags=0x%lx, its first thread:\n", target->ki_pid, COMMLEN,
                    target->ki_comm, state(target), target->ki_flag);
             print_thread(target, NULL);
         }
-    if (!target) /* a payload cannot be told another name, so say which there are */
-        printf("no such process among %zu\n", known.count);
+    if (!target)
+        printf("no such process among %zu\n", early.count);
 
     if (pthread_create(&made, NULL, helper, NULL))
         printf("the helper thread did not start\n");
@@ -720,6 +820,12 @@ int main(int argc, char **argv)
         usleep(1000);
     choose(target);
     learn();
+    if (learnt_size && learnt_size != processes.size) {
+        printf("  records of two sizes; the later fields are not used\n");
+        moved.cpu = moved.tid = moved.switches = moved.thread = moved.flags = UNKNOWN;
+    }
+    if (convert(&processes, &known)) /* once more, for the later fields have places now */
+        return 1;
     for (size_t i = 0; i < known.count; i++)
         if (is_target(&known.at[i], name) && (!way || print_process(&known.at[i])))
             missing++;
@@ -738,12 +844,14 @@ int main(int argc, char **argv)
         }
     else
         print_others(all.count ? &all : &known, 0);
+    if (!target)
+        print_largest(&known, &all);
     if (!target || !all.count)
         for (size_t i = 0; i < known.count; i++) {
             printf("process pid=%d comm=%.*s first: ", known.at[i].ki_pid, COMMLEN, known.at[i].ki_comm);
             print_thread(&known.at[i], NULL);
         }
     free(all.at);
-    printf("threads: done\n");
+    printf("threads: done%s\n", missing ? ", INCOMPLETE" : "");
     return !target ? 2 : missing ? 3 : 0;
 }

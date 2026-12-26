@@ -9,7 +9,7 @@ flags="-std=gnu11 -O2 -Wall -Wextra -Werror -pthread"
 cc $flags -o "$out/threads" threads.c
 # as other kernels might answer:
 build() { name=$1; shift; cc $flags "$@" -o "$out/$name" threads.c; }
-for gap in 72 394 472 604 896 928 1088; do build threads-$gap -DTEST_GAP_AT=$gap; done # 8 bytes more, at this place
+for gap in 72 394 420 472 604 896 928 1088; do build threads-$gap -DTEST_GAP_AT=$gap; done # 8 bytes more, at this place
 # only these questions are known: 1 all, 256 processes, 1 << 17 threads by pid, 21 by uid, 24 all with threads
 build threads-all -DTEST_KNOWS=257 -DTEST_GAP_AT=1088
 build threads-inc "-DTEST_KNOWS=(256|1<<24)"
@@ -19,6 +19,8 @@ build threads-first -DTEST_KNOWS=256
 build threads-noread -DTEST_NO_READ=0   # gives the size, not the records
 build threads-own '-DTEST_EDIT="o"'     # "all" gives this program's threads only
 build threads-procs '-DTEST_EDIT="p"'   # "all" gives one record for each process
+build threads-few '-DTEST_EDIT="l"'     # "all" gives one thread only of each other process
+build threads-swapped '-DTEST_EDIT="f"' # the first thread is not the one that sleeps
 build threads-hidden '-DTEST_EDIT="c"'  # no channels
 build threads-names '-DTEST_EDIT="n"'   # no names of threads
 build threads-tids '-DTEST_EDIT="t"'    # other numbers of threads than a program is told
@@ -69,6 +71,7 @@ check() { # program, what it must say about the layout, code
   if grep -qE '^SAME WAIT .*wait="nanslp"' "$out/parent"; then say "a sleep by the clock counts as the same wait"; fi
   has "^-- pid=$pid: 7 threads"
   has '^threads: done$'
+  hasnt 'tid=0 state=sleep\(no-signal\)|INCOMPLETE'
   grep -qF "$2 (-1" "$out/report" || say "the layout should be $2"
 }
 same="0 more than FreeBSD's; moved by: cpu 0, tid 0, switches 0, thread 0, flags 0"
@@ -88,6 +91,7 @@ check threads-pid "$wide cpu -1, tid 8, switches 8, thread 8, flags 8" 0 first
 has 'asked for with kind 17$'
 check threads-uid "$same" 0 first
 has 'asked for with kind 21$'
+has '^process pid=[0-9]+ comm=init first: tid=[1-9][0-9]* state=sleep wait="wait" '
 for other in noread own procs; do
   check threads-$other "$same"
   has 'asked for with kind 24$'
@@ -96,7 +100,12 @@ run threads-first 3
 first
 has '^  no question gives the threads$'
 has '^process pid=[0-9]+ comm=tpwaiters first: .* name=o-lockf$'
-has '^threads: done$'
+has '^threads: done, INCOMPLETE$'
+run threads-few 3
+has '^  INCOMPLETE: the process has 7 threads$'
+has '^threads: done, INCOMPLETE$'
+check threads-swapped "$same"
+has '^once more, with a new thread'
 run threads-hidden 0
 has 'channels hidden, times of sleep right'
 has '^tid=[0-9]+ state=sleep\(no-signal\) wait="ppwait" lock="" for=[0-9]+s .* name=w-fork$'
@@ -108,17 +117,19 @@ has 'cpu -1, tid -1, switches -1, thread -1, flags -1'
 has '^  own record, words that are not 0: 0:[0-9a-f]+ '
 has '^tid=\? state=sleep\(signal\?\) wait="piperd" lock="" for=[1-9][0-9]*s .* name=w-read-1$'
 # moved fields before the names: it must say so and stop, and give the places
-for gap in 72 394; do
+for gap in 72 394 420; do
   run threads-$gap 1
   has 'nothing is said about other processes'
   has '^  own record, words that are not 0: '
+  [ $gap != 394 ] || has "the thread's name is at 402\$"
   hasnt '^(==|threads: done|--|process |tid=)'
 done
-has "the thread's name is at 402\$"
 code=0; "$out/threads" no-such-process > "$out/report" || code=$?
 [ $code = 2 ] || say "it ended with $code without the process"
 has '^no such process among [0-9]+$'
 has "^process pid=$pid comm=tpwaiters first: .* wait=\"nanslp\" "
 has 'other pid=.* wait="ppwait" .* name=w-fork$'
+has '^== NOT the one looked for, only the largest: pid='
+hasnt 'tid=0 state=sleep\(no-signal\)'
 [ $bad = 0 ] && echo "as expected"
 exit $bad
