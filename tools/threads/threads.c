@@ -163,10 +163,14 @@ static void edit(struct raw *raw, int kind)
             k->ki_tid += 7; /* the numbers of threads are others than a program is told */
         if (kind == KERN_PROC_ALL && strchr(TEST_EDIT, 'o') && k->ki_pid != getpid())
             continue; /* a program sees its own threads only */
-        if (kind == KERN_PROC_PROC && strchr(TEST_EDIT, 'f') && k->ki_pid == getpid() && !edited) {
-            k->ki_stat = SRUN; /* the first thread is the one that asks: seen so once, then no more */
-            k->ki_wmesg[0] = 0;
-            edited = 1;
+        if (kind == KERN_PROC_PROC && strchr(TEST_EDIT, 'f') && k->ki_pid == getpid()) {
+            /* new threads come first: that is the one that asks, and the second time the one that sleeps */
+            const int asleep = edited++;
+            k->ki_stat = asleep ? SSLEEP : SRUN;
+            k->ki_wchan = asleep ? k : NULL;
+            k->ki_slptime = (u_int)asleep;
+            snprintf(k->ki_wmesg, sizeof(k->ki_wmesg), "%s", asleep ? "nanslp" : "");
+            snprintf(k->ki_tdname, sizeof(k->ki_tdname), "%s", asleep ? "threads-main" : "threads");
         }
         if (kind == KERN_PROC_ALL && strchr(TEST_EDIT, 'l') && k->ki_pid != getpid() && k->ki_pid == last)
             continue; /* only one thread of others */

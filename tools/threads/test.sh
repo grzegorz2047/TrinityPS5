@@ -6,9 +6,10 @@ set -eu
 cd "$(dirname "$0")"
 out=$(mktemp -d /tmp/threads-test.XXXXXX)
 flags="-std=gnu11 -O2 -Wall -Wextra -Werror -pthread"
-cc $flags -o "$out/threads" threads.c
+all=
 # as other kernels might answer:
-build() { name=$1; shift; cc $flags "$@" -o "$out/$name" threads.c; }
+build() { name=$1; shift; all="$all $name"; cc $flags "$@" -o "$out/$name" threads.c; }
+build threads
 for gap in 72 394 420 472 604 896 928 1088; do build threads-$gap -DTEST_GAP_AT=$gap; done # 8 bytes more, at this place
 # only these questions are known: 1 all, 256 processes, 1 << 17 threads by pid, 21 by uid, 24 all with threads
 build threads-all -DTEST_KNOWS=257 -DTEST_GAP_AT=1088
@@ -38,9 +39,16 @@ expect() { # start of the line, name of the thread, pattern
 }
 channel() { grep -E "^$1.* name=$2\$" "$out/parent" | head -1 | grep -oE 'channel=[^ ]+' || true; }
 none='lock="" .*switched=0 channel=0x[0-9a-f]{8,} thread=0xf[0-9a-f]{15} '
+# all at once, for each takes ten seconds
+runs=
+for name in $all; do
+  { code=0; "$out/$name" tpwaiters > "$out/$name.txt" || code=$?; echo $code > "$out/$name.code"; } &
+  runs="$runs $!"
+done
+wait $runs
 run() { # program, the code it should end with; then what is said about the parent is in one file, its children match too
   echo "=== $1"
-  code=0; "$out/$1" tpwaiters > "$out/report" || code=$?
+  code=$(cat "$out/$1.code"); cp "$out/$1.txt" "$out/report"
   cat "$out/report"
   [ $code = "$2" ] || say "$1 ended with $code, not $2"
   awk -v a="-- pid=$pid: " -v b=" of pid=$pid, no-signal" '
