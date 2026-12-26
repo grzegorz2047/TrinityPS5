@@ -72,7 +72,7 @@ jobs:
           test -e out/base/seen
           sort -k4,4nr <(cat out/base/*.log | grep " ok ") | grep comp | head -6 | cut -d' ' -f1 | xargs | awk '{print $1" "$2","$3","$4" "$5","$6}' > steps
           for m in 0 4194304 4128768 33554432; do echo "limit $m"; [ $m = 0 ] || export ACO_POOL_MAX=$m
-            STEPS=1 MESA_SHADER_CACHE_DISABLE=true AMDGPU_GPU_ID=gfx1013 LD_PRELOAD="$PWD/heap/console_heap.so $PWD/kit/shim.so" kit/real kit/limit.so out/spv heap < steps
+            STEPS=1 MESA_SHADER_CACHE_DISABLE=true AMDGPU_GPU_ID=gfx1013 LD_PRELOAD="$PWD/heap/console_heap.so $PWD/kit/shim.so" timeout 120 kit/real kit/limit.so out/spv heap < steps
             for n in $(tr ', ' '  ' < steps); do cmp heap/$n.bin out/base/$n.bin; done; done
       - if: always()
         uses: actions/upload-artifact@v4

@@ -11,7 +11,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+
+/* Not through libc: the simulated GPU has an mmap() of its own, which allocates. */
+#define mmap(...) ((void *)syscall(SYS_mmap, __VA_ARGS__))
+#define munmap(...) (int)syscall(SYS_munmap, __VA_ARGS__)
 
 enum { UNITS = (16ll << 30) >> 16 };
 #define UNIT_BYTES ((size_t)1 << 16)
@@ -46,11 +51,11 @@ int32_t sceKernelMapDirectMemory(void **at, size_t bytes, int protection, int fl
 {
    maps++;
    if (segment_count + 1 > segments_most) segments_most = segment_count + 1;
-   return mmap(*at, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == *at ? 0 : -1;
+   return mmap(*at, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0L) == *at ? 0 : -1;
 }
 int32_t sceKernelReserveVirtualRange(void **at, size_t bytes, int flags, size_t alignment)
 {
-   void *p = mmap(*at, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (flags & PS5_KERNEL_MAP_FIXED ? MAP_FIXED : MAP_FIXED_NOREPLACE), -1, 0);
+   void *p = mmap(*at, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (flags & PS5_KERNEL_MAP_FIXED ? MAP_FIXED : MAP_FIXED_NOREPLACE), -1, 0L);
    if (p == MAP_FAILED) return -1;
    *at = p;
    return 0;
