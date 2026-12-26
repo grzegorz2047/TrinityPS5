@@ -1,0 +1,7 @@
+# Copy to local.toml (not in git) and fill in the paths of this computer.
+[components]
+ucl = 'C:\path\to\ucl.exe'
+
+[titles]
+# A title you may use freely, unpacked: for example one of TrinityXSX's MIT samples.
+sample = 'C:\path\to\sample'

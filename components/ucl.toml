@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+# The Xbox Series / One guest. Neither its source nor its binary is in this repository: the build comes
+# from commits that are not public. local.toml says where the file is on this computer.
+
+[component]
+name = "ucl"
+guest = "xbox-series"
+file = "ucl.exe"
+size = 30413824
+sha256 = "214d76f43b47f111be58c8c259779546cb4995259994862790c27a8753d9878d"
+commit = "2eed6508b9bedc280bf3f0e266bfbcf78cd58c15"
+branch = "feat/rev4294-d24-mem"
+built = "2026-12-26"
+licence = "GPL-3.0-or-later"
+
+# Checks that need no title and no GPU.
+[[check]]
+name = "version"
+args = ["--version"]
+exit = 0
+stdout = '^ucl \d+\.\d+'
+
+[[check]]
+name = "help"
+args = ["--help"]
+exit = 0
+stdout = 'ucl run --in-process'
+
+[[check]]
+name = "unknown command is refused"
+args = ["no-such-command"]
+exit = 2
+
+[[check]]
+name = "missing file is reported"
+args = ["inspect", "{work}/not-there.exe"]
+exit_not = 0
+
+[[check]]
+name = "empty library"
+args = ["library", "{empty}", "--list"]
+exit = 0
+
+# Checks with a title that is free to use. They need a GPU; `title` is a name in local.toml.
+[[check]]
+name = "sample title, one process"
+level = "title"
+title = "sample"
+args = ["run", "--in-process", "{title}"]
+env = { UCL_RUN_SECONDS = "25", UCL_NETWORK = "0" }
+seconds = 120
+report = true

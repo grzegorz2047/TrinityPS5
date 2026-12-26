@@ -1,0 +1,15 @@
+/build*/
+/out/
+/local.toml
+__pycache__/
+*.pyc
+# Never in this repository, whoever adds it by mistake:
+*.exe
+*.dll
+*.elf
+*.bin
+*.prx
+*.ffpkg
+*.xex
+*.xbe
+*.rpf
