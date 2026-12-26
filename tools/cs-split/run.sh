@@ -37,6 +37,15 @@ while at<len(d):
 print('submissions of',p,'words')") $(grep -a radv/ps5 err)"; [ $v = new ] && [ $r != 0 ] && bad=1; done; done
 echo "=== the lines about words and slow submissions (limits set to 0)"
 for v in log new; do for n in 1000 131000 393216; do RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv heap $n 2>&1 | grep -a radv/ps5 | sed "s/^/$v n=$n: /"; done; done
+echo "=== what the lines say"
+for v in log new; do
+  r=no_draw_or_dispatch; [ $v = new ] && r=no_place_for_a_split
+  RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv heap 1000 2> one; RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv joined 150000 2> two
+  grep -aE "slow_submit|submit_words|a submission" one two
+  if grep -aq "slow_submit seq=1 queue=0.0 " one && grep -aqE "submit_words .* put_off=none\) .* empty=1 \(ms=" one && grep -aqE "a submission holds .* queue=0.0 stream=1/1 .* put_off=unknown$" two &&
+     { [ $v = new ] || { timeout 60 ./split ./log.so spv heap 131072 2>&1 | grep -aqE "queue=0.0 stream=1/1 .* put_off=$r$"; }; }
+  then echo "$v: the lines are as expected"; else echo "$v: THE LINES ARE NOT AS EXPECTED"; bad=1; fi
+done
 echo "=== the lines about sparse binds (limits set to 0)"
 for v in old log; do RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv sparse 2>&1 | grep -aE "sparse|split.c|= -" | sed "s/^/$v: /"; echo "$v exit ${PIPESTATUS[0]}"; done
 got=$(RADV_TEST_LINES=1 timeout 60 ./split ./log.so spv sparse 2>&1 | grep -a slow_sparse | grep -oE "fills=.*" | tr -d "\n")

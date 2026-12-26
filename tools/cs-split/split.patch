@@ -120,7 +120,7 @@ index b75ab82..188be15 100644
        /* Make sure previously launched waves have finished */
        cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_PS_PARTIAL_FLUSH | RADV_CMD_FLAG_CS_PARTIAL_FLUSH;
 diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
-index 517734f..4b7e7da 100644
+index 7f357a6..fbb2dad 100644
 --- a/src/amd/vulkan/radv_radeon_winsys.h
 +++ b/src/amd/vulkan/radv_radeon_winsys.h
 @@ -178,12 +178,12 @@ struct radeon_winsys_bo {
@@ -142,7 +142,7 @@ index 517734f..4b7e7da 100644
  };
  
  struct radv_winsys_submit_info {
-@@ -335,7 +335,7 @@ struct radeon_winsys {
+@@ -341,7 +341,7 @@ struct radeon_winsys {
     /* Only for a winsys whose submissions each start from reset GPU state and
      * hold a limited number of words (the PlayStation 5's); NULL otherwise.
      * cs_split_due says the stream should start a new submission before its
@@ -152,10 +152,10 @@ index 517734f..4b7e7da 100644
     bool (*cs_split_due)(struct ac_cmdbuf *cs);
     void (*cs_split)(struct ac_cmdbuf *cs);
 diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
-index 7fc035e..9d7c02e 100644
+index d641373..1d6f71e 100644
 --- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 +++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
-@@ -576,10 +576,10 @@ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)
+@@ -581,12 +581,12 @@ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)
  static const char *
  radv_ps5_put_off_names(uint32_t put_off, uint32_t words, char *buf, size_t size)
  {
@@ -163,9 +163,11 @@ index 7fc035e..9d7c02e 100644
 -                                       "pipeline_query",  "prims_query",    "inherited_rendering"};
 +   static const char *const names[] = {"streamout",      "meta_predicate", "occlusion_query",
 +                                       "pipeline_query", "prims_query",    "inherited_rendering"};
+    const bool joined = put_off & RADV_PS5_PUT_OFF_JOINED && words > RADV_PS5_SPLIT_LATE_DW;
+    put_off &= ~RADV_PS5_PUT_OFF_JOINED;
     if (!put_off)
--      return words > RADV_PS5_SPLIT_LATE_DW ? "no_draw_or_dispatch" : "none";
-+      return words > RADV_PS5_SPLIT_LATE_DW ? "no_place_for_a_split" : "none";
+-      return joined ? "unknown" : words > RADV_PS5_SPLIT_LATE_DW ? "no_draw_or_dispatch" : "none";
++      return joined ? "unknown" : words > RADV_PS5_SPLIT_LATE_DW ? "no_place_for_a_split" : "none";
     size_t used = 0;
     buf[0] = 0;
     for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {

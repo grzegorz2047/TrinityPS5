@@ -155,7 +155,7 @@ int main(int argc, char **argv)
    OK(I(vkCreateCommandPool)(dev, &pi, NULL, &pool));
    VkCommandBufferAllocateInfo ca = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1};
    OK(I(vkAllocateCommandBuffers)(dev, &ca, &cb));
-   const int heap = !strcmp(which, "heap");
+   const int joined = !strcmp(which, "joined"), heap = joined || !strcmp(which, "heap");
    if (!strcmp(which, "sparse")) {
       /* Fills of a new buffer, fills after a submission, a change, a take, and one of nothing. */
       VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
@@ -204,10 +204,31 @@ int main(int argc, char **argv)
    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 
    if (heap) {
+      /* A submission of nothing, which the log counts as such. */
+      VkFenceCreateInfo nfi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+      VkFence nothing;
+      OK(I(vkCreateFence)(dev, &nfi, NULL, &nothing));
+      OK(I(vkQueueSubmit)(queue, 0, NULL, nothing));
       OK(I(vkBeginCommandBuffer)(cb, &bi));
       I(vkCmdResetQueryPool)(cb, stamps, 0, n);
-      for (uint32_t i = 0; i < n; i++)
-         I(vkCmdWriteTimestamp2)(cb, VK_PIPELINE_STAGE_2_NONE, stamps, i);
+      /* joined: in three secondaries, each too short for a split of its own if n is not large. */
+      const uint32_t parts = joined ? 3 : 1;
+      for (uint32_t p = 0; p < parts; p++) {
+         VkCommandBuffer to = cb;
+         if (joined) {
+            ca.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+            OK(I(vkAllocateCommandBuffers)(dev, &ca, &to));
+            VkCommandBufferInheritanceInfo inh = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+            VkCommandBufferBeginInfo sbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .pInheritanceInfo = &inh};
+            OK(I(vkBeginCommandBuffer)(to, &sbi));
+         }
+         for (uint32_t i = n / parts * p; i < (p + 1 < parts ? n / parts * (p + 1) : n); i++)
+            I(vkCmdWriteTimestamp2)(to, VK_PIPELINE_STAGE_2_NONE, stamps, i);
+         if (joined) {
+            OK(I(vkEndCommandBuffer)(to));
+            I(vkCmdExecuteCommands)(cb, 1, &to);
+         }
+      }
       goto submit;
    }
 
