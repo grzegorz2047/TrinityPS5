@@ -9,6 +9,13 @@ flags="-std=gnu11 -O2 -Wall -Wextra -Werror -pthread"
 cc $flags -o "$out/threads" threads.c
 # as a kernel would answer that has 8 bytes more in its records, at one of these places
 for gap in 72 394 472 604 896 928 1088; do cc $flags -DTEST_GAP_AT=$gap -o "$out/threads-$gap" threads.c; done
+# as a kernel would answer that does not know every question: only these kinds (0 all, 8 processes, 17 and 24 threads)
+knows() { name=$1; set=0; shift; for kind; do set=$((set | 1 << kind)); done; cc $flags -DTEST_KNOWS=$set -o "$out/$name" threads.c; }
+knows threads-all 0 8
+knows threads-inc 8 24
+knows threads-one 8 17
+knows threads-none 1 8
+cc $flags -DTEST_KNOWS=257 -DTEST_GAP_AT=472 -o "$out/threads-all-472" threads.c
 cc $flags -o "$out/tpwaiters" waiters.c
 "$out/tpwaiters" "$out/locked" > "$out/ready" &
 trap 'pkill -9 tpwaiters || true' EXIT
@@ -53,6 +60,25 @@ check threads-604 "$wide cpu 0, tid 0, switches 8, thread 8, flags 8"
 check threads-896 "$wide cpu 0, tid 0, switches 0, thread 8, flags 8"
 check threads-928 "$wide cpu 0, tid 0, switches 0, thread 0, flags 8"
 check threads-1088 "$wide cpu 0, tid 0, switches 0, thread 0, flags 0"
+same="0 more than FreeBSD's; moved by: cpu 0, tid 0, switches 0, thread 0, flags 0"
+check threads-all "$same"
+grep -q 'one process: kind -1; of all: kind 0 ' "$out/report" || say "it should pick from kind 0"
+check threads-inc "$same"
+grep -q 'one process: kind -1; of all: kind 24 ' "$out/report" || say "it should pick from kind 24"
+check threads-all-472 "$wide cpu -1, tid 8, switches 8, thread 8, flags 8"
+echo "=== threads-one"
+"$out/threads-one" tpwaiters > "$out/report" || say "it should do without the other processes"
+cat "$out/report"
+grep -q 'one process: kind 17; of all: kind -1 ' "$out/report" &&
+  grep -q 'switches 0, thread -1, flags -1' "$out/report" &&
+  grep -qE '^tid=[0-9]+ state=sleep\(signal\?\) wait="piperd" .* name=w-read-1$' "$out/report" ||
+  say "it should give the threads of the process alone"
+echo "=== threads-none"
+"$out/threads-none" tpwaiters > "$out/report" && say "without a list of threads it should stop"
+cat "$out/report"
+grep -q 'no question gives the threads' "$out/report" && grep -q '^  kind 8: known, ' "$out/report" &&
+  grep -q '^  kind 17: No such file or directory, ' "$out/report" &&
+  ! grep -qE '^(==|threads: done|--)' "$out/report" || say "it should say what the kernel knows"
 # moved fields before the names: it must say so and stop, and give the places
 for gap in 72 394; do
   echo "=== threads-$gap"
