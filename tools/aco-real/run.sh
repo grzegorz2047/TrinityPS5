@@ -1,21 +1,14 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # run.sh KIT DXIL WORK [COUNT EXTRA]: compile the shaders of the folder DXIL with each driver of KIT and compare.
-# JOBS: how many at once (2). WORK must be new. Nothing leaves this computer.
+# JOBS: how many at once (2). NAMED: shaders that must be among them. WORK must be new. Nothing leaves this computer.
 set -euo pipefail
 kit=$(cd "$1" && pwd); dxil=$(cd "$2" && pwd); mkdir "$3"; work=$(cd "$3" && pwd); count=${4:-1000}; extra=${5:-20}; jobs=${JOBS:-2}
-tools=$kit/tools/aco-real; mkdir "$work/spv"; export kit dxil work
+tools=$kit/tools/aco-real; export kit dxil work
 trap 'kill $(jobs -p) 2> /dev/null || true' EXIT; trap 'exit 130' INT TERM HUP
-translate() { # with the options that vkd3d-proton uses for this driver, as far as the tool has them
-  ulimit -d 2000000; LD_LIBRARY_PATH="$kit/lib" timeout "${2:-60}" "$kit/dxil-spirv" "$dxil/$1" --output "$work/spv/$1.tmp" --bindless --ssbo-uav --ssbo-srv --ssbo-rtas --uav-counter-force-ssbo \
-    --enable-shader-demote --enable-shader-i8-dot --typed-uav-read-without-format --min-precision-native-16bit > /dev/null 2> "$work/spv/$1.err" \
-    && mv "$work/spv/$1.tmp" "$work/spv/$1.spv" && rm "$work/spv/$1.err" || echo "$1" >> "$work/untranslated"; }
-export -f translate; touch "$work/untranslated"
-ls "$dxil" | xargs -P"$jobs" -I{} bash -c 'translate "$1"' _ {}
-xargs -a "$work/untranslated" -I{} stat -c '%s %n' "$dxil/{}" | sort -rn | head -3 | awk '{print "  not translated, largest: " $1 " bytes"}'
-[ -n "$(ls "$work/spv" | grep "spv$" | head -1)" ] || { echo "nothing was translated:"; cat "$work"/spv/*.err | sort | uniq -c | sort -rn | head -3; exit 1; }
-echo "translated $(ls "$work/spv" | grep -c 'spv$') of $(ls "$dxil" | wc -l), not translated $(wc -l < "$work/untranslated")"
-python3 -I "$tools/dxil.py" pick "$dxil" "$work/spv" "$count" "$extra" > "$work/picked"
+python3 -I "$tools/dxil.py" translate "$kit" "$dxil" "$work" "$jobs"
+python3 -I "$tools/dxil.py" pick "$dxil" "$work" "$count" "$extra" ${NAMED:-} > "$work/picked"
+python3 -I "$tools/dxil.py" translate "$kit" "$dxil" "$work" "$jobs" "$work/picked"
 # Dealt out in turn by size. Every second part is turned round, so that not all large ones run at once.
 (cd "$work/spv" && sed 's/$/.spv/' "$work/picked" | xargs ls -S) | sed 's/\.spv$//' | awk -v n="$jobs" -v w="$work" '{print > (w "/part" NR % n)}'
 for i in $(seq 1 2 $((jobs - 1))); do tac "$work/part$i" > "$work/turned"; mv "$work/turned" "$work/part$i"; done
