@@ -20,6 +20,8 @@ P
 make_so fault_predicate; cp "$work/f.c" $f
 sed -i 's/if (state->cond_render.enabled && meta)/if (0)/' $f; make_so fault_meta; cp "$work/f.c" $f
 sed -i 's/state->dirty_dynamic |= RADV_DYNAMIC_ALL;/state->dirty_dynamic |= RADV_DYNAMIC_ALL \& ~RADV_DYNAMIC_VIEWPORT;/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_viewport; cp "$work/f.c" $f
+sed -i 's/^      state->cond_render.enabled = false;$/      ;/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_clear; cp "$work/f.c" $f
+sed -i 's/^      if (device->ws->cs_split)$/      if (0)/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_second; cp "$work/f.c" $f
 cd "$work"; g() { glslangValidator -V --target-env vulkan1.3 "$@" > glsl.txt || { cat glsl.txt; exit 1; }; }
 g -o spv/vert.spv "$here/split.vert"; g -DXFB -o spv/vertx.spv "$here/split.vert"; g -o spv/fraga.spv "$here/split.frag"; g -DB -o spv/fragb.spv "$here/split.frag"; g -o spv/comp.spv "$here/split.comp"
 gcc -O1 -Wall -I "$src/include" "$here/split.c" -ldl -o split || exit 1
@@ -31,9 +33,9 @@ d=open('d','rb').read() if os.path.exists('d') else b''; at=0; p=[]
 while at<len(d): n,=struct.unpack_from('<I',d,at); p.append(n); at+=4+4*n
 print('submissions of',p,'words')") $(grep -a radv/ps5 err)"; [ $v = new ] && [ $r != 0 ] && bad=1; done; done
 echo "=== the state at every draw, split against not split"
-for v in old log new fault_predicate fault_meta fault_viewport; do for c in plain cond xfb query; do
+for v in old log new fault_predicate fault_meta fault_viewport fault_clear fault_second; do for c in plain cond clear xfb query second; do
   rm -f p_$v$c; RADV_TEST_SPLIT=never RADV_TEST_DUMP=p_$v$c setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c"; cat err; bad=1; continue; }
   for where in draw stamp; do rm -f s; RADV_TEST_SPLIT=$where RADV_TEST_DUMP=s setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c $where"; cat err; bad=1; continue; }
     echo "--- $v $c, split before each $where"; python3 "$here/pm4.py" p_$v$c s > cmp_${v}_${c}_$where.txt; r=$?; if [ $v = new ]; then cat cmp_${v}_${c}_$where.txt; else grep -vE "^   " cmp_${v}_${c}_$where.txt | head -12; fi; echo "exit $r"; done; done; done
-echo "same words without a split, old and new:"; for c in plain cond xfb query; do cmp p_old$c p_new$c && echo "$c same"; done
+echo "same words without a split, old and new:"; for c in plain cond clear xfb query second; do cmp p_old$c p_new$c && echo "$c same"; done
 exit $bad

@@ -31,7 +31,7 @@ def run(path):
             elif op in KEEP:
                 st[KEEP[op], 0] = body
             elif op == 0x9F:  # LOAD_CONTEXT_REG_INDEX: from memory
-                st["ctx", 0x28000 + 4 * (body[2] & 0xFFFF)] = ("load", body[0], body[1], body[3])
+                st["ctx", 0x28000 + 4 * (body[2] & 0xFFFF)] = ("load", body[0], body[1], body[3], "predicated" if h & 1 else "always")
             elif op == 0x51:  # CONTEXT_REG_RMW
                 k = ("ctx", 0x28000 + 4 * body[0]); st[k] = (st.get(k, 0) & ~body[1] | body[2] & body[1]) if isinstance(st.get(k, 0), int) else ("rmw", *body)
             elif op in WORK:

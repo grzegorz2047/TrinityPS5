@@ -55,6 +55,7 @@ static VkBuffer buffer(VkDeviceSize size)
 }
 
 static VkPipelineLayout layout;
+static VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
 static VkPipeline graphics(VkShaderModule v, VkShaderModule f, int variant)
 {
    VkPipelineShaderStageCreateInfo st[] = {
@@ -77,7 +78,6 @@ static VkPipeline graphics(VkShaderModule v, VkShaderModule f, int variant)
    VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &at};
    VkDynamicState dy[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_FRONT_FACE};
    VkPipelineDynamicStateCreateInfo dyn = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 4, .pDynamicStates = dy};
-   VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &fmt,
       .depthAttachmentFormat = VK_FORMAT_D32_SFLOAT};
    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2, .pStages = st, .pVertexInputState = &vi,
@@ -161,6 +161,10 @@ int main(int argc, char **argv)
    VkQueryPool occl;
    VkQueryPoolCreateInfo oq = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = 8};
    OK(I(vkCreateQueryPool)(dev, &oq, NULL, &occl));
+   /* A target of 16 bits keeps its clear color in registers. */
+   const int clear = !strcmp(which, "clear"), second = !strcmp(which, "second");
+   if (clear)
+      fmt = VK_FORMAT_R8G8_UNORM;
    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
 
    if (heap) {
@@ -199,10 +203,26 @@ int main(int argc, char **argv)
       .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cm, .pName = "main"}};
    OK(I(vkCreateComputePipelines)(dev, VK_NULL_HANDLE, 1, &cpi, NULL, &c));
    VkImage color, depth;
-   VkImageView cv = view(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, &color);
+   VkImageView cv = view(fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, &color);
    VkImageView dv = view(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, &depth);
 
-   const int cond = !strcmp(which, "cond"), xfb = !strcmp(which, "xfb"), query = !strcmp(which, "query");
+   const int cond = clear || !strcmp(which, "cond"), xfb = !strcmp(which, "xfb"), query = !strcmp(which, "query");
+   VkCommandBuffer sec;
+   if (second) {
+      /* Nothing but a time stamp, where a split may be. */
+      VkCommandBuffer first = cb;
+      ca.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+      OK(I(vkAllocateCommandBuffers)(dev, &ca, &sec));
+      VkCommandBufferInheritanceInfo inh = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+      VkCommandBufferBeginInfo sbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .pInheritanceInfo = &inh};
+      cb = sec;
+      OK(I(vkBeginCommandBuffer)(cb, &sbi));
+      stamp = 200;
+      time_stamp();
+      OK(I(vkEndCommandBuffer)(cb));
+      stamp = 0;
+      cb = first;
+   }
    OK(I(vkBeginCommandBuffer)(cb, &bi));
    I(vkCmdResetQueryPool)(cb, stamps, 0, 256);
    I(vkCmdResetQueryPool)(cb, occl, 0, 8);
@@ -217,6 +237,25 @@ int main(int argc, char **argv)
    VkRect2D sc = {{8, 16}, {250, 150}};
    const float blend[4] = {0.1f, 0.2f, 0.3f, 0.4f};
    barrier(color, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+   if (second) {
+      for (int pass = 0; pass < 2; pass++) {
+         if (pass)
+            I(vkCmdExecuteCommands)(cb, 1, &sec);
+         I(vkCmdBeginRendering)(cb, &ri);
+         I(vkCmdSetViewport)(cb, 0, 1, &vp);
+         I(vkCmdSetScissor)(cb, 0, 1, &sc);
+         I(vkCmdSetBlendConstants)(cb, blend);
+         I(vkCmdSetFrontFace)(cb, VK_FRONT_FACE_CLOCKWISE);
+         I(vkCmdBindDescriptorSets)(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &sets[0], 0, NULL);
+         I(vkCmdBindVertexBuffers)(cb, 0, 1, &vb, &vo);
+         I(vkCmdBindPipeline)(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, a);
+         push(1);
+         I(vkCmdDraw)(cb, 3, 1, 0, 0);
+         I(vkCmdEndRendering)(cb);
+      }
+      goto submit;
+   }
 
    for (int pass = 0; pass < 2; pass++) {
       I(vkCmdBeginRendering)(cb, &ri);
