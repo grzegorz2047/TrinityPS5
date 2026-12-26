@@ -152,7 +152,7 @@ index 7ce501e..b6eae35 100644
     bool (*cs_split_due)(struct ac_cmdbuf *cs);
     void (*cs_split)(struct ac_cmdbuf *cs);
 diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
-index 54d2115..9827602 100644
+index 288f09d..00860c9 100644
 --- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 +++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 @@ -576,10 +576,10 @@ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)

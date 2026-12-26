@@ -84,7 +84,7 @@ index 531ff6b..7ce501e 100644
     /* Only for a winsys whose system software owns the tessellation factor
      * ring's registers (the PS5's); NULL otherwise. The ring a context's
 diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
-index eeb9e74..54d2115 100644
+index eeb9e74..288f09d 100644
 --- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 +++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 @@ -6,6 +6,7 @@
@@ -392,11 +392,11 @@ index eeb9e74..54d2115 100644
 +   if (tell_slow) {
 +      fprintf(stderr,
 +              "radv/ps5: slow_submit seq=%" PRIu64 " queue=%d words=%u parts=%u ms: sync=%.1f lock=%.1f tess=%.1f "
-+              "prepare=%.1f free=%.1f record=%.1f ring=%.1f memory=%.1f copy=%.1f agc=%.1f waited_for=%" PRIu64 " completed=%" PRIu64 "%s\n",
++              "prepare=%.1f free=%.1f record=%.1f ring=%.1f memory=%.1f copy=%.1f agc=%.1f waited_for=%" PRIu64
++              " completed=%" PRIu64 "%s\n",
 +              seq, submit->queue_index, count, parts, (lock_at - entered_at) / 1e6, (locked_at - lock_at) / 1e6,
-+              claim.tess_ns / 1e6,
-+              (claim_at - locked_at - claim.tess_ns) / 1e6, claim.free_ns / 1e6, claim.record_ns / 1e6, claim.ring_ns / 1e6, claim.memory_ns / 1e6,
-+              (copied_at - claimed_at) / 1e6, (done_at - copied_at) / 1e6, claim.waited_for, completed,
++              claim.tess_ns / 1e6, (claim_at - locked_at - claim.tess_ns) / 1e6, claim.free_ns / 1e6,
++              claim.record_ns / 1e6, claim.ring_ns / 1e6, claim.memory_ns / 1e6, (copied_at - claimed_at) / 1e6, (done_at - copied_at) / 1e6, claim.waited_for, completed,
 +              told.slow_lines == RADV_PS5_SLOW_SUBMIT_LINES ? " (the last such line)" : "");
 +   }
 +   if (tell) {

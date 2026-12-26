@@ -32,13 +32,14 @@ jobs:
           git init -q mesa && cd mesa
           git fetch -q --depth 1 "$MESA" "$MESA_REV" && git checkout -q FETCH_HEAD
           for p in ../xsx/patches/ps5-mesa/*.patch; do git apply "$p"; done
+          # A Linux build without DRM lacks this type.
+          sed -i 's/^#include <inttypes.h>$/&\n#include <linux\/types.h>/' src/amd/common/ac_surface.c
       - name: Configure
         run: |
           export PATH=$PATH:/usr/lib/llvm-18/bin
           meson setup build mesa -Dbuildtype=debugoptimized -Db_ndebug=${{ matrix.ndebug }} -Doptimization=1 -Ddebug=false \
             -Dallow-fallback-for=libdrm --force-fallback-for=libdrm -Dvulkan-drivers=amd -Dradv-winsys=ps5 -Dgallium-drivers= -Dplatforms= -Dllvm=enabled -Dvideo-codecs= -Dvulkan-layers= \
             -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
-            -Dc_args='-include linux/types.h' -Dcpp_args='-include linux/types.h' \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dbuild-tests=false \
             || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
       - name: Test

@@ -32,6 +32,8 @@ import struct,os
 d=open('d','rb').read() if os.path.exists('d') else b''; at=0; p=[]
 while at<len(d): n,=struct.unpack_from('<I',d,at); p.append(n); at+=4+4*n
 print('submissions of',p,'words')") $(grep -a radv/ps5 err)"; [ $v = new ] && [ $r != 0 ] && bad=1; done; done
+echo "=== the lines about words and slow submissions (limits set to 0)"
+for v in log new; do for n in 1000 131000 393216; do RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv heap $n 2>&1 | grep -a radv/ps5 | sed "s/^/$v n=$n: /"; done; done
 echo "=== the state at every draw, split against not split"
 for v in old log new fault_predicate fault_meta fault_viewport fault_clear fault_second; do for c in plain cond clear xfb query second; do
   rm -f p_$v$c; RADV_TEST_SPLIT=never RADV_TEST_DUMP=p_$v$c setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c"; cat err; bad=1; continue; }

@@ -36,3 +36,8 @@ q = root / "radv_query.c"
 if "   radv_split_cmd_stream_if_due(cmd_buffer);\n" in q.read_text():
     sub("radv_query.c", "   radv_split_cmd_stream_if_due(cmd_buffer);\n",
         "   extern int radv_test_at_stamp;\n   radv_test_at_stamp = 1;\n   radv_split_cmd_stream_if_due(cmd_buffer);\n   radv_test_at_stamp = 0;\n")
+# Both kinds of line for every submission.
+c = root / "winsys/ps5/radv_ps5_cs.c"
+if "RADV_PS5_STATS_NS" in c.read_text():
+    sub("winsys/ps5/radv_ps5_cs.c", "#define RADV_PS5_SLOW_SUBMIT_NS (INT64_C(50)", '#define RADV_PS5_SLOW_SUBMIT_NS (INT64_C(50) * !getenv("RADV_TEST_LINES")')
+    sub("winsys/ps5/radv_ps5_cs.c", "#define RADV_PS5_STATS_NS (INT64_C(60)", '#define RADV_PS5_STATS_NS (INT64_C(60) * !getenv("RADV_TEST_LINES")')
