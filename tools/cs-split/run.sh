@@ -5,7 +5,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); src=$(cd "$1" && pwd); build=$(cd "$2" && pwd); mkdir -p "$3/spv"; work=$(cd "$3" && pwd)
 export MESA_SHADER_CACHE_DISABLE=true
 so=src/amd/vulkan/libvulkan_radeon.so
-make_so() { ninja -C "$build" $so > "$work/$1.log" 2>&1 || { grep -E "error|warning: unused|undefined" "$work/$1.log" | head -20; tail -5 "$work/$1.log"; exit 1; }; cp "$build/$so" "$work/$1.so"
+make_so() { ninja -k 0 -C "$build" $so > "$work/$1.log" 2>&1 || { grep -E "error|warning: unused|undefined" "$work/$1.log" | head -20; tail -5 "$work/$1.log"; exit 1; }; cp "$build/$so" "$work/$1.so"
   grep -E "warning:" "$work/$1.log" | grep -E "radv_ps5_cs|radv_cmd_buffer|radv_query" | sort -u | head -5; }
 snap() { rm -rf "$work/keep"; mkdir "$work/keep"; (cd "$src" && cp --parents src/amd/vulkan/{radv_cmd_buffer.c,radv_cmd_buffer.h,radv_query.c,radv_radeon_winsys.h,winsys/ps5/radv_ps5_cs.c,winsys/ps5/radv_ps5_winsys.h,winsys/ps5/radv_ps5_platform.c} "$work/keep"); }
 back() { cp -r "$work/keep/." "$src/"; find "$work/keep" -type f -printf '%P\n' | (cd "$src" && xargs touch); }

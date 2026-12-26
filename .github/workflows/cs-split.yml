@@ -38,6 +38,7 @@ jobs:
           meson setup build mesa -Dbuildtype=debugoptimized -Db_ndebug=${{ matrix.ndebug }} -Doptimization=1 -Ddebug=false \
             -Dallow-fallback-for=libdrm --force-fallback-for=libdrm -Dvulkan-drivers=amd -Dradv-winsys=ps5 -Dgallium-drivers= -Dplatforms= -Dllvm=enabled -Dvideo-codecs= -Dvulkan-layers= \
             -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
+            -Dc_args='-include linux/types.h' -Dcpp_args='-include linux/types.h' \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dbuild-tests=false \
             || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
       - name: Test
