@@ -57,6 +57,7 @@ jobs:
             for m in $v 6; do dxc/bin/dxc -Qstrip_reflect -Qstrip_debug -Vd $e -T${t}_6_$m -Fo "hlsl-out/$(echo "$1" | sha1sum | cut -c1-16).dxil" "$1" > /dev/null 2>&1 && exit 0; done; exit 0; }
           export -f one; find dxil-spirv/shaders -name '*.comp' -o -name '*.frag' -o -name '*.vert' | xargs -P4 -I{} bash -c 'one "$1"' _ {}
           python3 kit/tools/aco-real/dxil.py extract dxil hlsl-out
+          rm -r dxil-spirv/build build # the kit has to be complete by itself
           JOBS=4 bash kit/tools/aco-real/run.sh kit dxil out 1000 20
       - if: always()
         uses: actions/upload-artifact@v4

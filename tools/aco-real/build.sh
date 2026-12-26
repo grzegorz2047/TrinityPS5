@@ -28,6 +28,7 @@ P
 cmake -S "$spirv" -B "$spirv/build" -G Ninja -DCMAKE_BUILD_TYPE=Release > "$kit/work/cmake.log"
 ninja -C "$spirv/build" dxil-spirv > "$kit/work/spirv.log" || { tail -30 "$kit/work/spirv.log"; exit 1; }
 strip -o "$kit/dxil-spirv" "$spirv/build/dxil-spirv"
+mkdir -p "$kit/lib"; cp -L "$spirv"/build/libdxil-spirv-c-shared.so.2 "$kit/lib/"
 gcc -O1 -Wall -Werror -Wno-missing-braces -I "$src/include" "$here/real.c" -ldl -o "$kit/real"
 gcc -O2 -fPIC -shared "$here/meter.c" -ldl -lpthread -o "$kit/meter.so"
 mkdir -p "$kit/tools"; cp -r "$here" "$rows" "$kit/tools/"; ldd "$kit/dxil-spirv" "$kit/real" "$kit/new.so"
