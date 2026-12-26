@@ -1,0 +1,21 @@
+name: threads
+on:
+  push:
+    branches: [wait-channels]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  freebsd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["13.5", "14.3"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: ${{ matrix.release }}
+          run: sh tools/threads/test.sh
