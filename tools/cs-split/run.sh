@@ -18,8 +18,8 @@ cp $f "$work/f.c"; python3 - "$f" <<'P'
 import sys; p=sys.argv[1]; t=open(p).read(); a="if (cond_render->type != -1 && cmd_buffer->qf == RADV_QUEUE_GENERAL) {"; assert t.count(a)==1; open(p,"w").write(t.replace(a,"if (0) {"))
 P
 make_so fault_predicate; cp "$work/f.c" $f
-sed -i 's/if (state->cond_render.enabled && meta)/if (0)/' $f; make_so fault_meta; cp "$work/f.c" $f
-sed -i 's/state->dirty_dynamic |= RADV_DYNAMIC_ALL;/state->dirty_dynamic |= RADV_DYNAMIC_ALL \& ~RADV_DYNAMIC_VIEWPORT;/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_viewport; cp "$work/f.c" $f
+sed -i 's/if (state->cond_render.enabled && meta)/if (0)/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_meta; cp "$work/f.c" $f
+sed -i 's/^   state->dirty_dynamic |= RADV_DYNAMIC_ALL;/   state->dirty_dynamic |= RADV_DYNAMIC_ALL \& ~(RADV_DYNAMIC_VIEWPORT | RADV_DYNAMIC_VIEWPORT_WITH_COUNT | RADV_DYNAMIC_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE);/; s/^   uint64_t dirty = RADV_CMD_DIRTY_ALL;/   uint64_t dirty = RADV_CMD_DIRTY_ALL \& ~RADV_CMD_DIRTY_VIEWPORT_STATE;/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_viewport; cp "$work/f.c" $f
 sed -i 's/^      state->cond_render.enabled = false;$/      ;/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_clear; cp "$work/f.c" $f
 sed -i 's/^      if (device->ws->cs_split)$/      if (0)/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_second; cp "$work/f.c" $f
 cd "$work"; g() { glslangValidator -V --target-env vulkan1.3 "$@" > glsl.txt || { cat glsl.txt; exit 1; }; }
@@ -39,6 +39,9 @@ echo "=== the lines about words and slow submissions (limits set to 0)"
 for v in log new; do for n in 1000 131000 393216; do RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv heap $n 2>&1 | grep -a radv/ps5 | sed "s/^/$v n=$n: /"; done; done
 echo "=== the lines about sparse binds (limits set to 0)"
 for v in old log; do RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv sparse 2>&1 | grep -aE "sparse|split.c|= -" | sed "s/^/$v: /"; echo "$v exit ${PIPESTATUS[0]}"; done
+got=$(RADV_TEST_LINES=1 timeout 60 ./split ./log.so spv sparse 2>&1 | grep -a slow_sparse | grep -oE "fills=.*" | tr -d "\n")
+want="fills=1 changes=0 takes=0 empty=0 small=0 freshfills=1 changes=0 takes=0 empty=0 small=0fills=0 changes=1 takes=0 empty=0 small=0fills=0 changes=0 takes=1 empty=0 small=0fills=0 changes=0 takes=0 empty=1 small=0fills=1 changes=0 takes=0 empty=0 small=0fills=0 changes=0 takes=1 empty=0 small=1fills=1 changes=0 takes=0 empty=0 small=0"
+[ "$got" = "$want" ] && echo "as expected: fill (fresh), fill, change, take, nothing, fill, take by a small block, fill" || { echo "NOT AS EXPECTED: $got"; bad=1; }
 echo "=== the state at every draw, split against not split"
 for v in old new fault_predicate fault_meta fault_viewport fault_clear fault_second; do for c in plain cond clear xfb query second; do
   rm -f p_$v$c; RADV_TEST_SPLIT=never RADV_TEST_DUMP=p_$v$c setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c"; cat err; bad=1; continue; }
@@ -46,5 +49,5 @@ for v in old new fault_predicate fault_meta fault_viewport fault_clear fault_sec
     echo "--- $v $c, split before each $where"; python3 "$here/pm4.py" p_$v$c s_$v${c}_$where > cmp_${v}_${c}_$where.txt; r=$?; found[$v]=$((${found[$v]:-0} + r)); if [ $v = new ]; then bad=$((bad + r)); cat cmp_${v}_${c}_$where.txt; else grep -vE "^   " cmp_${v}_${c}_$where.txt | head -12; fi; echo "exit $r"; done; done; done
 echo "=== the state at every draw without a split, old against new"; for c in plain cond clear xfb query second; do echo -n "$c: "; python3 "$here/pm4.py" --same p_old$c p_new$c || bad=1; done
 for v in "${!found[@]}"; do echo "$v: ${found[$v]} comparison(s) with a difference"; done
-for v in fault_predicate fault_viewport fault_clear fault_second; do [ "${found[$v]}" = 0 ] && { echo "THE FAULT $v WAS NOT FOUND"; bad=1; }; done
+for v in fault_predicate fault_meta fault_viewport fault_clear fault_second; do [ "${found[$v]}" = 0 ] && { echo "THE FAULT $v WAS NOT FOUND"; bad=1; }; done
 exit $((bad > 0))

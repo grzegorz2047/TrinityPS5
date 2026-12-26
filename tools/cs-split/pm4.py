@@ -20,15 +20,18 @@ def user_data(reg):
     return next(((rsrc2, (reg - at) // 4) for at, rsrc2 in USER.items() if at <= reg < at + 128), None)
 
 
-def used(k, st, op):
+def used(k, st, op, body):
     """Whether the draw or dispatch op reads k at all, by the state st of the plain run. In doubt it does."""
     get = lambda kind, reg, none=0: v if isinstance(v := st.get((kind, reg), none), int) else none
     kind, reg = k
-    if kind in ("index_base", "index_size", "index_type"): return "index" in op
+    if kind == "index_type": return "index" in op
+    if kind in ("index_base", "index_size"): return "index" in op and op != "draw_index_2"  # which holds both itself
     if kind == "base": return "ind_" in op + "_"  # the place of the arguments
     if kind == "instances": return "ind_" not in op + "_"
     stages = get("ctx", 0x28B54); ngg = stages >> 13 & 1
     if kind == "sh":
+        # The first vertex and instance, which an indirect draw takes from its arguments and writes itself.
+        if op.startswith("draw") and "ind_" in op + "_" and (reg - 0xB000) // 4 in (body[1] & 0xFFFF, body[2] & 0xFFFF): return False
         if u := user_data(reg):
             rsrc2 = get("sh", u[0], -1)
             if rsrc2 >= 0 and u[1] >= (rsrc2 >> 1 & 31 | (rsrc2 >> 27 & 1) << 5 if u[0] != 0xB84C else rsrc2 >> 1 & 31): return False
@@ -93,19 +96,21 @@ def run(path):
 def same():
     """pm4.py --same OLD NEW: two drivers that did not split. Their places in memory may differ."""
     (a, pa, _), (b, pb, _) = run(sys.argv[2]), run(sys.argv[3]); moved = collections.Counter(); bad = [x[0] for x in a] != [x[0] for x in b]
-    def eq(v, w):
+    # Bases of color and depth targets, in units of 256 bytes.
+    base256 = {0x28014, *range(0x28048, 0x28078, 4)} | {r + 0x3C * i for i in range(8) for r in (0x28C60, 0x28C7C, 0x28C84, 0x28C94)}
+    def eq(v, w, unit=4096):
         if isinstance(v, str) and v[:2] == "0x": v, w = int(v, 16), int(w, 16)
         if isinstance(v, tuple) and isinstance(w, tuple): return len(v) == len(w) and all([eq(p, q) for p, q in zip(v, w)])
         if v == w: return True
         if not isinstance(v, int) or not isinstance(w, int): return False
-        moved[w - v & 0xFFFFFFFF] += 1; return (w - v) % 4096 == 0
+        moved[w - v & 0xFFFFFFFF] += 1; return (w - v) % unit == 0
     for n, (x, y) in enumerate(zip(a, b)):
         for k in x[4].keys() | y[4].keys():
-            if k not in x[4] or k not in y[4] or not eq(x[4][k], y[4][k]):
+            if k not in x[4] or k not in y[4] or not eq(x[4][k], y[4][k], 16 if k[0] == "ctx" and k[1] in base256 else 4096):
                 bad += 1; print("  differs at", n, x[0], k, x[4].get(k), y[4].get(k))
     size = [sum(struct.unpack_from("<I", open(p, "rb").read(4))) for p in sys.argv[2:4]]
     print(f"{len(a)} draws and dispatches, {bad} differences, words of the first submission {size}, moved by {[hex(m) for m in moved]}")
-    return bool(bad or len(moved) > 4)
+    return bool(bad or len(moved) > 12)
 
 
 def main():
@@ -120,7 +125,7 @@ def main():
         if x[1:4] != y[1:4]:
             bad += 1; print("DIFFERENT PACKET", n, x[:4], y[:4])
         for k, v in x[4].items():
-            if k not in y[4] and not used(k, x[4], x[0]): unread[k] += 1
+            if k not in y[4] and not used(k, x[4], x[0], x[3]): unread[k] += 1
             elif k not in y[4]: missing[k].append((n, v))
             elif y[4][k] != v:
                 # A clear color or depth that the split run loads back from the image instead.

@@ -120,7 +120,7 @@ index b75ab82..188be15 100644
        /* Make sure previously launched waves have finished */
        cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_PS_PARTIAL_FLUSH | RADV_CMD_FLAG_CS_PARTIAL_FLUSH;
 diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
-index b37942f..ed1d007 100644
+index 517734f..4b7e7da 100644
 --- a/src/amd/vulkan/radv_radeon_winsys.h
 +++ b/src/amd/vulkan/radv_radeon_winsys.h
 @@ -178,12 +178,12 @@ struct radeon_winsys_bo {
@@ -142,7 +142,7 @@ index b37942f..ed1d007 100644
  };
  
  struct radv_winsys_submit_info {
-@@ -333,7 +333,7 @@ struct radeon_winsys {
+@@ -335,7 +335,7 @@ struct radeon_winsys {
     /* Only for a winsys whose submissions each start from reset GPU state and
      * hold a limited number of words (the PlayStation 5's); NULL otherwise.
      * cs_split_due says the stream should start a new submission before its

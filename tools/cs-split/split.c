@@ -90,7 +90,7 @@ static VkPipeline graphics(VkShaderModule v, VkShaderModule f, int variant)
 
 static VkImageView view(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkImage *image)
 {
-   VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format, .extent = {512, 512, 1},
+   VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format, .extent = {1024, 1024, 1}, /* up to 512 x 512 are not compressed */
       .mipLevels = 1, .arrayLayers = 1, .samples = 1, .usage = usage};
    OK(I(vkCreateImage)(dev, &ci, NULL, image));
    VkMemoryRequirements r;
@@ -165,8 +165,12 @@ int main(int argc, char **argv)
       VkMemoryRequirements r;
       I(vkGetBufferMemoryRequirements)(dev, sb, &r);
       VkDeviceMemory m = memory(r);
-      const struct { uint32_t at, n; int binds; int submit; } step[] = {{0, 4, 1, 0}, {4, 4, 1, 1}, {6, 4, 1, 1}, {2, 2, 0, 1}, {2, 2, 0, 0}, {2, 1, 1, 0}};
-      for (int i = 0; i < 6; i++) {
+      r.size = 2 << 20;
+      VkDeviceMemory zeros = memory(r);
+      /* binds: 0 none, 1 memory, 2 the block of zeros. */
+      const struct { uint32_t at, n; int binds; int submit; } step[] = {{0, 4, 1, 0}, {4, 4, 1, 1}, {6, 4, 1, 1}, {2, 2, 0, 1}, {2, 2, 0, 0}, {2, 1, 1, 0},
+         {4, 2, 2, 0}, {4, 2, 1, 0}};
+      for (int i = 0; i < 8; i++) {
          VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
          VkSemaphore s;
          OK(I(vkCreateSemaphore)(dev, &sci, NULL, &s));
@@ -180,7 +184,7 @@ int main(int argc, char **argv)
             OK(I(vkQueueSubmit)(queue, 1, &su, VK_NULL_HANDLE));
          }
          const uint64_t tile = 65536;
-         VkSparseMemoryBind b = {step[i].at * tile, step[i].n * tile, step[i].binds ? m : VK_NULL_HANDLE, step[i].at * tile};
+         VkSparseMemoryBind b = {step[i].at * tile, step[i].n * tile, step[i].binds == 2 ? zeros : step[i].binds ? m : VK_NULL_HANDLE, step[i].at * tile};
          VkSparseBufferMemoryBindInfo bb = {sb, 1, &b};
          VkBindSparseInfo bs = {VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .waitSemaphoreCount = step[i].submit, .pWaitSemaphores = &s, .bufferBindCount = 1, .pBufferBinds = &bb};
          OK(I(vkQueueBindSparse)(queue, 1, &bs, VK_NULL_HANDLE));
@@ -193,7 +197,7 @@ int main(int argc, char **argv)
    VkQueryPool occl;
    VkQueryPoolCreateInfo oq = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = 8};
    OK(I(vkCreateQueryPool)(dev, &oq, NULL, &occl));
-   /* A target of 16 bits keeps its clear color in registers. */
+   /* A compressed target of 16 bits keeps its clear color in registers. */
    const int clear = !strcmp(which, "clear"), second = !strcmp(which, "second");
    if (clear)
       fmt = VK_FORMAT_R8G8_UNORM;
