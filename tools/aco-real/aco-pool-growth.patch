@@ -1,4 +1,4 @@
-From 9d4b1e517b62e4892d5a7b2c84f694f1be08e296 Mon Sep 17 00:00:00 2001
+From 16868755c937c65cb27e17efcba765734a9e0c67 Mon Sep 17 00:00:00 2001
 From: Grzegorz <trinityxsx@example.invalid>
 Date: Sat, 26 Dec 2026 21:12:07 +0100
 Subject: [PATCH] aco/util: limit the growth of monotonic_buffer_resource
@@ -6,20 +6,24 @@ Subject: [PATCH] aco/util: limit the growth of monotonic_buffer_resource
 Each new buffer had twice the size of the last one. The spiller keeps a table
 for each block in such a memory resource, and frees nothing before its end. For
 a compute shader with 6 MB of SPIR-V the last buffer had 256 MiB, and 0.2 MiB
-of it were used when the compiler's memory was at its peak.
+of it were used when the compiler's memory was at its peak. On the PS5 the
+heap takes direct memory for all of it.
 
-Now a buffer grows to 4 MiB at most. An allocation larger than that gets a
-buffer of its own size.
+Now a buffer grows to 32 MiB at most. An allocation larger than that gets a
+buffer of its own size. With the PS5's heap on a computer, that shader needs
+1047 instead of 1334 MiB. A limit of 4 MiB needs 1242 MiB there, and most of
+it stays mapped after the compile: 32 MiB is the heap's threshold for blocks
+that have a mapping of their own.
 
 Where the data lies has no influence on the code that the compiler makes.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/amd/compiler/aco_util.h | 14 ++++++++------
- 1 file changed, 8 insertions(+), 6 deletions(-)
+ src/amd/compiler/aco_util.h | 17 +++++++++++------
+ 1 file changed, 11 insertions(+), 6 deletions(-)
 
 diff --git a/src/amd/compiler/aco_util.h b/src/amd/compiler/aco_util.h
-index 363e74c..f38f6d5 100644
+index 363e74c..fda95c1 100644
 --- a/src/amd/compiler/aco_util.h
 +++ b/src/amd/compiler/aco_util.h
 @@ -273,11 +273,11 @@ public:
@@ -48,12 +52,15 @@ index 363e74c..f38f6d5 100644
        buffer = (Buffer*)malloc(total_size);
        buffer->next = NULL;
        buffer->data_size = total_size - sizeof(Buffer);
-@@ -342,6 +342,8 @@ private:
+@@ -342,6 +342,11 @@ private:
     Buffer* buffer;
     static constexpr size_t initial_size = 4096;
     static constexpr size_t minimum_size = 128;
-+   /* Without a limit, the last buffer of a huge shader has hundreds of MiB, most of it unused. */
-+   static constexpr size_t maximum_growth = 4 * 1024 * 1024;
++   /* Without a limit, the last buffer of a huge shader has hundreds of MiB, most of it unused. Not
++    * less than malloc's threshold for blocks with a mapping of their own, for only those go back to
++    * the system as soon as they are freed.
++    */
++   static constexpr size_t maximum_growth = 32 * 1024 * 1024;
     static_assert(minimum_size > sizeof(Buffer));
  };
  
