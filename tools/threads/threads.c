@@ -1,11 +1,26 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * What each thread of a process waits for, for a process that hangs. Reads only: it asks the kernel for its list of
+ * What each thread of a process waits for, for a process that hangs. This source only asks the kernel for its list of
  * processes and threads (sysctl kern.proc) and prints. It sends no signal, attaches to nothing, opens no file and
- * writes to no other process.
+ * changes nothing in another process.
  *
- * It asks for nothing that needs a lock of the process that hangs: open files (KERN_PROC_FILEDESC) and mappings
- * (KERN_PROC_VMMAP) would wait behind the very lock this is to name.
+ * The payload around it does a little more: before main, the SDK's startup code changes the program's OWN rights
+ * and its own range for system calls through kernel memory, and looks up the libraries it needs. That is so in every
+ * payload built with this SDK. If not even the first line appears, the start itself may wait for a file's lock.
+ *
+ * It asks for nothing that needs a lock of the process that hangs: open files (KERN_PROC_FILEDESC), mappings
+ * (KERN_PROC_VMMAP) and kernel stacks (KERN_PROC_KSTACK) could wait behind the very lock this is to name.
+ *
+ * How to read a line (FreeBSD 11; the console's kernel may differ):
+ *   state=lock        waits for a mutex or rwlock of the kernel, named in lock=; there is no channel
+ *   state=sleep       wait= is the reason. For sx and lockmgr locks, such as a file's, it is the lock's name or the
+ *                     caller's text, and channel= is the lock. The names are cut to 8 characters.
+ *   (no-signal)       no signal ends this wait: so mostly a wait inside the kernel. A wait without the mark can be
+ *                     one too, such as lockf.
+ *   for=              since the thread last went to sleep; a wait that is repeated starts anew
+ *   on=               the CPU it is on now. state=run on=3 ran=0us switched=0: has not left that CPU in between.
+ *   flags= with OWNER the thread holds a mutex or rwlock a more urgent one waits for. For the other kinds of lock no
+ *                     field names the holder; look for threads in another wait, or running.
  *
  * Usage: threads [start of the process's name]. A payload gets no arguments; then it looks for DEFAULT_NAME.
  * The same source builds for the console with the payload SDK and for FreeBSD, where the test runs.
@@ -29,13 +44,16 @@
 #ifndef TDF_SINTR
 #define TDF_SINTR 0x00000008 /* the sleep can be interrupted; hidden from programs on newer FreeBSD */
 #endif
+#ifndef TDF_BORROWING
+#define TDF_BORROWING 0x00000001 /* runs with the priority of one that waits for it */
+#endif
 #ifndef P_SYSTEM
 #define P_SYSTEM 0x00200
 #endif
 
 _Static_assert(sizeof(struct kinfo_proc) == 1088, "not the layout this was written for");
 
-enum { SAMPLES = 3, PAUSE_US = 700 * 1000 };
+enum { SAMPLES = 2, PAUSE_US = 1500 * 1000 };
 
 struct list {
     struct kinfo_proc *at;
@@ -56,6 +74,7 @@ static int ask(const char *what, int kind, int pid, struct list *out)
         if (sysctl(mib, words, NULL, &size, NULL, 0))
             break;
         size += size / 4 + 16 * sizeof(struct kinfo_proc); /* threads may start in between */
+        printf("  fetching up to %zu bytes\n", size); /* takes one lock more than the question for the size */
         struct kinfo_proc *buffer = malloc(size);
         if (!buffer)
             break;
@@ -82,15 +101,20 @@ static int ask(const char *what, int kind, int pid, struct list *out)
 
 static const char *state(const struct kinfo_proc *k)
 {
-    static const char *const names[] = {"?", "start", "run", "sleep", "stop", "zombie", "idle", "lock"};
+    static const char *const names[] = {"?", "start", "run", "sleep", "stop", "zombie", "wait", "lock"};
     const unsigned s = (unsigned char)k->ki_stat;
     return s < sizeof(names) / sizeof(*names) ? names[s] : "?";
 }
 
-/* A sleep no signal ends is a wait inside the kernel: a file's lock, the address space, a device. */
-static int stuck_kind(const struct kinfo_proc *k)
+/* Not by ki_stat: that says "stop" for every thread once the process is being stopped or killed. */
+static int no_signal(const struct kinfo_proc *k)
 {
-    return k->ki_stat == SLOCK || (k->ki_stat == SSLEEP && !(k->ki_tdflags & TDF_SINTR));
+    return (k->ki_kiflag & KI_LOCKBLOCK) || (k->ki_stat != SRUN && k->ki_wchan && !(k->ki_tdflags & TDF_SINTR));
+}
+
+static int waits_for(const struct kinfo_proc *k, const char *what)
+{
+    return !strncmp(k->ki_wmesg, what, WMESGLEN);
 }
 
 static long switches(const struct kinfo_proc *k)
@@ -110,23 +134,41 @@ static void print_thread(const struct kinfo_proc *k, const struct list *before)
 {
     const struct kinfo_proc *was = before ? find(before, k) : NULL;
 
-    printf("tid=%d state=%s%s wait=%.*s lock=%.*s for=%us cpu=%d", (int)k->ki_tid, state(k),
-           stuck_kind(k) ? "(kernel)" : "", WMESGLEN, k->ki_wmesg[0] ? k->ki_wmesg : "-", LOCKNAMELEN,
-           k->ki_lockname[0] ? k->ki_lockname : "-", k->ki_slptime, k->ki_lastcpu);
+    printf("tid=%d state=%s%s wait=\"%.*s\" lock=\"%.*s\"", (int)k->ki_tid, state(k),
+           no_signal(k) ? "(no-signal)" : "", WMESGLEN, k->ki_wmesg, LOCKNAMELEN, k->ki_lockname);
+    if (k->ki_wchan && k->ki_stat != SRUN && k->ki_stat != SLOCK)
+        printf(" for=%us", k->ki_slptime);
+    else
+        printf(" for=?");
+    if (k->ki_oncpu >= 0 && k->ki_stat == SRUN)
+        printf(" on=%d", k->ki_oncpu);
+    else
+        printf(" on=-");
+    printf(" flags=0x%lx%s", (unsigned long)k->ki_tdflags, k->ki_tdflags & TDF_BORROWING ? "(OWNER)" : "");
     if (was)
         printf(" ran=%lluus switched=%ld", (unsigned long long)(k->ki_runtime - was->ki_runtime),
                switches(k) - switches(was));
     else
         printf(" ran=? switched=?");
-    printf(" channel=%p thread=%p name=%.*s%.*s\n", k->ki_wchan, (void *)k->ki_tdaddr, TDNAMLEN, k->ki_tdname,
-           (int)sizeof(k->ki_moretdname) - 1, k->ki_moretdname);
+    printf(" channel=%p thread=%p name=%.*s%.*s\n", (void *)k->ki_wchan, (void *)k->ki_tdaddr, TDNAMLEN,
+           k->ki_tdname, (int)sizeof(k->ki_moretdname) - 1, k->ki_moretdname);
 }
 
-static int same_channel(const struct list *l, int pid, const void *channel)
+/* Does a thread of the process wait for the same thing? Not for sleeps by the clock: all of those on a CPU share one. */
+static int same_wait(const struct list *l, int pid, const struct kinfo_proc *k)
 {
-    for (size_t i = 0; channel && i < l->count; i++)
-        if (l->at[i].ki_pid == pid && l->at[i].ki_wchan == channel)
+    if (waits_for(k, "nanslp") || waits_for(k, "pause"))
+        return 0;
+    for (size_t i = 0; i < l->count; i++) {
+        const struct kinfo_proc *own = &l->at[i];
+        if (own->ki_pid != pid)
+            continue;
+        if (k->ki_wchan && own->ki_wchan == k->ki_wchan && !strncmp(own->ki_wmesg, k->ki_wmesg, WMESGLEN))
             return 1;
+        if ((k->ki_kiflag & KI_LOCKBLOCK) && (own->ki_kiflag & KI_LOCKBLOCK) &&
+            !strncmp(own->ki_lockname, k->ki_lockname, LOCKNAMELEN))
+            return 1;
+    }
     return 0;
 }
 
@@ -143,7 +185,7 @@ static void print_process(int pid)
     }
     if (good) {
         const struct list *last = &samples[good - 1];
-        printf("-- pid=%d: %zu threads, ran= and switched= over %d samples\n", pid, last->count, good);
+        printf("-- pid=%d: %zu threads, ran= and switched= between %d samples\n", pid, last->count, good);
         for (size_t i = 0; i < last->count; i++)
             print_thread(&last->at[i], good > 1 ? &samples[0] : NULL);
     }
@@ -158,14 +200,17 @@ static void print_others(int pid)
 
     if (ask("the threads of all processes", KERN_PROC_ALL | KERN_PROC_INC_THREAD, 0, &all))
         return;
-    printf("-- other processes: threads on a channel of pid=%d, or in a wait inside the kernel (%zu threads seen)\n",
-           pid, all.count);
+    printf("-- other processes, of %zu threads: the same wait as one of pid=%d, no-signal waits, and running\n",
+           all.count, pid);
     for (size_t i = 0; i < all.count; i++) {
         const struct kinfo_proc *k = &all.at[i];
-        const int same = same_channel(&all, pid, k->ki_wchan);
-        if (k->ki_pid == pid || k->ki_pid == getpid() || (!same && (k->ki_flag & P_SYSTEM || !stuck_kind(k))))
+        const int same = same_wait(&all, pid, k), system = !!(k->ki_flag & P_SYSTEM);
+        const int locked = !!(k->ki_kiflag & KI_LOCKBLOCK), running = k->ki_stat == SRUN;
+        /* the kernel's own processes sleep without signals all day */
+        if (k->ki_pid == pid || k->ki_pid == getpid() ||
+            !(same || locked || running || (!system && (no_signal(k) || waits_for(k, "lockf")))))
             continue;
-        printf("%s pid=%d comm=%.*s ", same ? "SAME CHANNEL" : "kernel wait", k->ki_pid, COMMLEN, k->ki_comm);
+        printf("%s pid=%d comm=%.*s ", same ? "SAME WAIT" : "other", k->ki_pid, COMMLEN, k->ki_comm);
         print_thread(k, NULL);
     }
     free(all.at);
@@ -178,7 +223,7 @@ int main(int argc, char **argv)
     int found = 0;
 
     setvbuf(stdout, NULL, _IOLBF, 0);
-    printf("threads: reads only, looks for %s\n", name);
+    printf("threads: asks only, changes nothing in other processes; looks for %s\n", name);
     if (ask("the processes", KERN_PROC_PROC, 0, &processes))
         return 1;
     for (size_t i = 0; i < processes.count; i++) {
@@ -186,12 +231,17 @@ int main(int argc, char **argv)
         if (k->ki_pid == getpid() || strncmp(k->ki_comm, name, strlen(name)))
             continue;
         found++;
-        printf("== pid=%d comm=%.*s threads=%d state=%s\n", k->ki_pid, COMMLEN, k->ki_comm, k->ki_numthreads, state(k));
+        printf("== pid=%d comm=%.*s threads=%d state=%s flags=0x%lx\n", k->ki_pid, COMMLEN, k->ki_comm,
+               k->ki_numthreads, state(k), k->ki_flag);
         print_process(k->ki_pid);
         print_others(k->ki_pid);
     }
-    if (!found) /* still shows whether the kernel answers and in what layout */
-        printf("no such process among %zu\n", processes.count);
+    if (!found) { /* a payload cannot be told another name, so say which there are */
+        printf("no such process among %zu:\n", processes.count);
+        for (size_t i = 0; i < processes.count; i++)
+            printf("  pid=%d threads=%d comm=%.*s\n", processes.at[i].ki_pid, processes.at[i].ki_numthreads, COMMLEN,
+                   processes.at[i].ki_comm);
+    }
     free(processes.at);
     printf("threads: done\n");
     return found ? 0 : 2;
