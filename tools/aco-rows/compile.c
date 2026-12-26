@@ -2,6 +2,7 @@
  * compile DRIVER.so SPIRV_DIR OUT_DIR: build one pipeline for each shader and write what the driver
  * would put into its cache, the machine code included. Two builds of a driver with the same build id
  * must give the same files if they make the same code. */
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
 #include <stdio.h>
@@ -89,6 +90,8 @@ int main(int argc, char **argv)
    VkShaderModule vert = load(argv[2], "quad.vert.spv"), miss = 0, hit = 0;
    if (rt) { miss = load(argv[2], "a.rmiss.spv"); hit = load(argv[2], "a.rchit.spv"); }
 
+   void (*start)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "meter_start");
+   void (*print)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "meter_print");
    for (int i = 0; i < count; i++) {
       name = files[i];
       if (name[0] == 'r' && !rt) continue;
@@ -97,6 +100,7 @@ int main(int argc, char **argv)
       OK(I(vkCreatePipelineCache)(dev, &pci, NULL, &cache));
       VkShaderModule m = load(argv[2], name);
       VkPipeline pipe = 0;
+      if (start) start();
 #define STAGE(s, mod) {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = s, .module = mod, .pName = "main"}
       if (name[0] == 'c') {
          VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = STAGE(VK_SHADER_STAGE_COMPUTE_BIT, m), .layout = layout};
@@ -128,6 +132,7 @@ int main(int argc, char **argv)
             .maxPipelineRayRecursionDepth = 2, .layout = layout};
          OK(I(vkCreateRayTracingPipelinesKHR)(dev, VK_NULL_HANDLE, cache, 1, &ci, NULL, &pipe));
       }
+      if (print) print(name);
       size_t size = 0;
       OK(I(vkGetPipelineCacheData)(dev, cache, &size, NULL));
       void *data = malloc(size);

@@ -21,12 +21,14 @@ cp "$work/new.cpp" "$src/$file"
 python3 "$here/gen.py" "$work/glsl"; mkdir -p "$work/spv"
 ls "$work/glsl" | xargs -P"$(nproc)" -I{} sh -c "glslangValidator -V --target-env vulkan1.3 -o '$work/spv/{}.spv' '$work/glsl/{}' > '$work/spv/{}.log' || { cat '$work/spv/{}.log'; exit 255; }"
 gcc -O1 -Wall -I "$src/include" "$here/compile.c" -ldl -o "$work/compile"
+gcc -O2 -fPIC -shared "$here/meter.c" -ldl -lpthread -o "$work/meter.so"
 make() { # VARIANT GPU OUT
   mkdir -p "$work/out/$3/$2"
-  MESA_SHADER_CACHE_DISABLE=true AMDGPU_GPU_ID=$2 LD_PRELOAD="$build/$shim" timeout 1200 "$work/compile" "$work/$1.so" "$work/spv" "$work/out/$3/$2" > "$work/out/$3/$2.txt" 2> "$work/out/$3/$2.err"; }
+  pre="$build/$shim"; case $3 in meter_*) pre="$work/meter.so $pre";; esac
+  MESA_SHADER_CACHE_DISABLE=true AMDGPU_GPU_ID=$2 LD_PRELOAD="$pre" timeout 1200 "$work/compile" "$work/$1.so" "$work/spv" "$work/out/$3/$2" > "$work/out/$3/$2.txt" 2> "$work/out/$3/$2.err"; }
 export -f make; export work build shim
 jobs=(); for g in $gpus; do jobs+=("base $g base" "new $g new"); done
-jobs+=("base gfx1013 again" "rows gfx1013 rows" "rows navi31 rows" "nonsense gfx1013 nonsense" "nonsense vega10 nonsense" "old_nonsense gfx1013 old_nonsense"); for v in no_logical no_linear one_early loop_header; do jobs+=("$v gfx1013 $v"); done
+jobs+=("base gfx1013 meter_base" "new gfx1013 meter_new" "base gfx1013 again" "rows gfx1013 rows" "rows navi31 rows" "nonsense gfx1013 nonsense" "nonsense vega10 nonsense" "old_nonsense gfx1013 old_nonsense"); for v in no_logical no_linear one_early loop_header; do jobs+=("$v gfx1013 $v"); done
 mkdir -p "$work/out"; printf '%s\n' "${jobs[@]}" | xargs -P"$(nproc)" -L1 bash -c 'make "$0" "$1" "$2" || echo "$0 $1: exit $?" > "$work/out/$2/$1.failed"'
 
 bad=0; o="$work/out"
@@ -45,4 +47,5 @@ for v in no_logical no_linear one_early loop_header; do
 done
 diff -rq "$o/base/gfx1013" "$o/rows/gfx1013" > /dev/null || { echo "DIFFERENT the driver that counts"; bad=1; }
 for g in gfx1013 navi31; do echo "arrays, $g:"; python3 "$here/break.py" --table "$o/rows/$g.err"; done
+echo "largest blocks, gfx1013:"; python3 "$here/blocks.py" "$work" gfx1013 || bad=1
 exit $bad

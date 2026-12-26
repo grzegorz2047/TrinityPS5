@@ -11,3 +11,20 @@ for old, repl in (('"navi10"', '"gfx1013"'), ("CHIP_NAVI10", "CHIP_GFX1013"), ("
     new = new.replace(old, repl)
 if '"gfx1013"' not in t:
     p.write_text(t[:end] + new + t[end:])
+
+# The fork calls these from the common code, but builds their file (geometry shaders as compute) only
+# for the console. No shader here has that stage. Then the real "wanted" says no and there is nothing
+# to destroy; if another one is called all the same, the program stops.
+import re
+root = pathlib.Path(sys.argv[1]) / "src/amd/vulkan"
+names = re.findall(r"^(?!static|typedef|#| )[\w *]*?\b(radv_gs_compute_\w+)\s*\(", (root / "radv_gs_compute.h").read_text(), re.M)
+names += re.findall(r"^(?:[\w *]+)\n(radv_gs_compute_\w+)\s*\(", (root / "radv_gs_compute.h").read_text(), re.M)
+assert names
+(root / "gs_compute_stubs.c").write_text("#include <stdio.h>\n#include <stdlib.h>\n" + "".join(
+    f'void {n}(void);\nvoid {n}(void)\n{{\n   fprintf(stderr, "{n} is not in this build\\n");\n   abort();\n}}\n' for n in sorted(set(names) - {"radv_gs_compute_wanted", "radv_gs_compute_deferred_vs_destroy"}))
+    + "_Bool radv_gs_compute_wanted(void);\n_Bool radv_gs_compute_wanted(void)\n{\n   return 0;\n}\n"
+    + "void radv_gs_compute_deferred_vs_destroy(void *, void *);\nvoid radv_gs_compute_deferred_vs_destroy(void *device, void *vs)\n{\n   if (vs)\n      abort();\n}\n")
+m = root / "meson.build"; t = m.read_text()
+if "gs_compute_stubs" not in t:
+    assert t.count("if with_radv_ps5\n") >= 1
+    m.write_text(t.replace("if with_radv_ps5\n", "if not with_radv_ps5\n  libradv_files += files('gs_compute_stubs.c')\nendif\nif with_radv_ps5\n", 1))
