@@ -5,3 +5,8 @@ ucl = 'C:\path\to\ucl.exe'
 [titles]
 # A title you may use freely, unpacked: for example one of TrinityXSX's MIT samples.
 sample = 'C:\path\to\sample'
+
+[console]
+# Only for tools/console.py: the console's address on your network and the port of its FTP server.
+host = ''
+port = 2121

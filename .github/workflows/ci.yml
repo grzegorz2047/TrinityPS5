@@ -76,4 +76,5 @@ jobs:
         with:
           python-version: "3.13"
       - run: python tools/test_trinity.py
+      - run: python tools/test_console.py
       - run: python tools/check_repo.py
