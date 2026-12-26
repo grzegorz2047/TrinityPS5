@@ -1,4 +1,4 @@
-From 6d1e42ff40eee4857b16a068d1bafaefc1f92cdf Mon Sep 17 00:00:00 2001
+From f709bb500efd1446b2605a2d51dda2a0aee3076a Mon Sep 17 00:00:00 2001
 From: Grzegorz <trinityxsx@example.invalid>
 Date: Sat, 26 Dec 2026 12:04:39 +0100
 Subject: [PATCH] aco/optimizer_postRA: keep register arrays only while they
@@ -12,15 +12,17 @@ A block's array is only read by the blocks that have it as a predecessor, and
 loop headers read none. So find the last reader of each array before the pass,
 and use the array again after it. The arrays are allocated one by one.
 
-The code that the pass makes does not change.
+Some entries were never set and still read for undefined operands, so their
+result depended on what the memory held before. They now start as "not
+written". Apart from that, the code that the pass makes does not change.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- src/amd/compiler/aco_optimizer_postRA.cpp | 91 +++++++++++++++++------
- 1 file changed, 69 insertions(+), 22 deletions(-)
+ src/amd/compiler/aco_optimizer_postRA.cpp | 101 +++++++++++++++++-----
+ 1 file changed, 79 insertions(+), 22 deletions(-)
 
 diff --git a/src/amd/compiler/aco_optimizer_postRA.cpp b/src/amd/compiler/aco_optimizer_postRA.cpp
-index b2cb638..cfb3a62 100644
+index b2cb638..84a2860 100644
 --- a/src/amd/compiler/aco_optimizer_postRA.cpp
 +++ b/src/amd/compiler/aco_optimizer_postRA.cpp
 @@ -47,12 +47,54 @@ struct pr_opt_ctx {
@@ -104,7 +106,7 @@ index b2cb638..cfb3a62 100644
                 idx = overwritten_untrackable;
           }
        }
-@@ -84,17 +125,22 @@ struct pr_opt_ctx {
+@@ -84,21 +125,34 @@ struct pr_opt_ctx {
        current_block = block;
        current_instr_idx = 0;
  
@@ -131,7 +133,28 @@ index b2cb638..cfb3a62 100644
        } else {
           reset_block_regs(block->linear_preds, block->index, 0, max_sgpr_cnt);
           reset_block_regs(block->linear_preds, block->index, 251, 3);
-@@ -133,16 +179,16 @@ save_reg_writes(pr_opt_ctx& ctx, aco_ptr<Instruction>& instr)
+ 
++         /* The rest of the scalar range is not taken over, but undefined operands have a register
++          * in it. Don't leave the values of another block there.
++          */
++         std::fill(regs(block->index).begin() + max_sgpr_cnt, regs(block->index).begin() + 251,
++                   not_written_yet);
++         std::fill(regs(block->index).begin() + 254, regs(block->index).begin() + min_vgpr,
++                   not_written_yet);
++
+          if (!block->logical_preds.empty()) {
+             /* We assume that VGPRs are only read by blocks which have a logical predecessor,
+              * ie. any block that reads any VGPR has at least 1 logical predecessor.
+@@ -110,6 +164,8 @@ struct pr_opt_ctx {
+              * Such a block does not write any VGPRs ever.
+              */
+             assert(block->logical_succs.empty());
++            std::fill(regs(block->index).begin() + min_vgpr, regs(block->index).end(),
++                      not_written_yet);
+          }
+       }
+    }
+@@ -133,16 +189,16 @@ save_reg_writes(pr_opt_ctx& ctx, aco_ptr<Instruction>& instr)
  
        assert((r + dw_size) <= max_reg_cnt);
        assert(def.size() == dw_size || def.regClass().is_subdword());
@@ -153,7 +176,7 @@ index b2cb638..cfb3a62 100644
     }
  }
  
-@@ -151,12 +197,12 @@ last_writer_idx(pr_opt_ctx& ctx, PhysReg physReg, RegClass rc)
+@@ -151,12 +207,12 @@ last_writer_idx(pr_opt_ctx& ctx, PhysReg physReg, RegClass rc)
  {
     /* Verify that all of the operand's registers are written by the same instruction. */
     assert(physReg.reg() < max_reg_cnt);
@@ -169,7 +192,7 @@ index b2cb638..cfb3a62 100644
                    [instr_idx](Idx i) { return i == instr_idx; });
  
     return all_same ? instr_idx : overwritten_untrackable;
-@@ -194,7 +240,7 @@ is_overwritten_since(pr_opt_ctx& ctx, PhysReg reg, RegClass rc, const Idx& since
+@@ -194,7 +250,7 @@ is_overwritten_since(pr_opt_ctx& ctx, PhysReg reg, RegClass rc, const Idx& since
     unsigned current_block_idx = ctx.current_block->index;
  
     for (unsigned r = begin_reg; r < end_reg; ++r) {
@@ -178,7 +201,7 @@ index b2cb638..cfb3a62 100644
        if (i == overwritten_untrackable && current_block_idx > since_idx.block)
           return true;
        else if (i == overwritten_untrackable || i == not_written_yet)
-@@ -1161,8 +1207,8 @@ try_optimize_branching_sequence(pr_opt_ctx& ctx, aco_ptr<Instruction>& exec_copy
+@@ -1161,8 +1217,8 @@ try_optimize_branching_sequence(pr_opt_ctx& ctx, aco_ptr<Instruction>& exec_copy
        exec_val->definitions[0] = Definition(exec, ctx.program->lane_mask);
     }
     for (unsigned i = 0; i < ctx.program->lane_mask.size(); i++)
@@ -189,7 +212,7 @@ index b2cb638..cfb3a62 100644
  
     /* If there are other instructions (besides p_logical_end) between
      * writing the value and copying it to exec, reassign uses
-@@ -1292,6 +1338,7 @@ optimize_postRA(Program* program)
+@@ -1292,6 +1348,7 @@ optimize_postRA(Program* program)
        }
  
        try_skip_const_branch(ctx, block.instructions.back());
