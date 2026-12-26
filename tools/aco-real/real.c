@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -23,7 +24,7 @@ static PFN_vkGetInstanceProcAddr gipa;
 static VkInstance inst;
 static VkDevice dev;
 static const char *name = "setup";
-enum { SETS = 16, SAMPLERS = 2, SECONDS = 300 };
+enum { SETS = 16, SAMPLERS = 2, SECONDS = 300, SPARE_KB = 1500 * 1024 };
 static VkDescriptorSetLayout sets[SETS];
 static VkPipelineLayout layout;
 static const VkPushConstantRange push = {VK_SHADER_STAGE_ALL, 0, 128};
@@ -37,6 +38,23 @@ static void *read_file(const char *path, size_t *n)
    if (fread(p, 1, *n, f) != *n) _exit(4);
    fclose(f);
    return p;
+}
+
+/* Not into the last memory of the computer: wait up to a minute for some, then give up as a whole. */
+static void wait_for_memory(void)
+{
+   for (int i = 0; i < 60; i++) {
+      char line[256];
+      unsigned long kb = 0;
+      FILE *f = fopen("/proc/meminfo", "r");
+      while (f && fgets(line, sizeof(line), f))
+         if (sscanf(line, "MemAvailable: %lu", &kb) == 1) break;
+      if (f) fclose(f);
+      if (kb >= SPARE_KB) return;
+      sleep(1);
+   }
+   fprintf(stderr, "too little free memory, stopped\n");
+   exit(5);
 }
 
 static void make(const char *dir, const char *out)
@@ -96,6 +114,9 @@ static void make(const char *dir, const char *out)
 int main(int argc, char **argv)
 {
    if (argc != 4) return 2;
+   prctl(PR_SET_PDEATHSIG, SIGKILL);
+   const char *mb = getenv("REAL_LIMIT_MB");
+   const rlim_t limit = (mb ? strtoul(mb, NULL, 10) : 2048) << 20;
    void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!lib) { fprintf(stderr, "%s\n", dlerror()); return 1; }
    gipa = (PFN_vkGetInstanceProcAddr)dlsym(lib, "vk_icdGetInstanceProcAddr");
@@ -166,18 +187,21 @@ int main(int argc, char **argv)
    while (fgets(line, sizeof(line), stdin)) {
       line[strcspn(line, "\n")] = 0;
       name = line;
+      wait_for_memory();
       pid_t pid = fork();
       if (pid < 0) { perror("fork"); return 1; }
       if (!pid) {
-         struct rlimit most = {3ul << 30, 3ul << 30}, none = {0, 0};
+         struct rlimit most = {limit, limit}, none = {0, 0}, cpu = {SECONDS, SECONDS + 1};
+         prctl(PR_SET_PDEATHSIG, SIGKILL);
          setrlimit(RLIMIT_DATA, &most);
          setrlimit(RLIMIT_CORE, &none);
-         alarm(SECONDS);
+         setrlimit(RLIMIT_CPU, &cpu);
+         alarm(4 * SECONDS);
          make(argv[2], argv[3]);
       }
       int status;
       waitpid(pid, &status, 0);
-      if (WIFSIGNALED(status)) printf("%s %s %d\n", name, WTERMSIG(status) == SIGALRM ? "time" : "signal", WTERMSIG(status));
+      if (WIFSIGNALED(status)) printf("%s %s %d\n", name, WTERMSIG(status) == SIGALRM || WTERMSIG(status) == SIGXCPU ? "time" : "signal", WTERMSIG(status));
       else if (WEXITSTATUS(status)) printf("%s failed %d\n", name, WEXITSTATUS(status));
       else made++;
    }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""compare.py WORK A B [--expect-difference]: compare the results of two drivers for the picked shaders."""
+"""compare.py WORK A B [--expect-difference|--information]: compare the results of two drivers for the picked shaders."""
 import collections, pathlib, statistics, struct, sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "aco-rows"))
 from cachefile import parse, spans
@@ -55,12 +55,12 @@ def main():
     work, a, b = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
     ra, rb = results(work, a), results(work, b)
     names = (work / "picked").read_text().split()
-    count, bad, codes, padding, size = collections.Counter(), [], 0, 0, 0
+    count, bad, kinds, codes, padding, size = collections.Counter(), [], set(), 0, 0, 0
     for n in names:
         ha, hb = ra.get(n, ("missing", [])), rb.get(n, ("missing", []))
         if ha[0] != "ok" or hb[0] != "ok":
-            same = ha[0] == hb[0] and ha[1] == hb[1]
-            count["fails in both alike" if same else "FAILS IN ONE"] += 1
+            same = ha[0] == hb[0] and ha[1] == hb[1] and ha[0] != "missing"
+            count[f"{ha[0]} {ha[1][0]} in both" if same else "MISSING" if "missing" in (ha[0], hb[0]) else "FAILS IN ONE"] += 1
             if not same:
                 bad.append(f"{n}: {ha} {hb}")
             continue
@@ -77,6 +77,7 @@ def main():
             padding += fa.read_bytes() != fb.read_bytes()
         else:
             count["DIFFERENT"] += 1
+            kinds.add(n.rsplit(".", 1)[1] == "comp")
             what = [k for k, _ in pa] != [k for k, _ in pb] and "other parts" or "; ".join(
                 f"{k}: {len(x)} and {len(y)} bytes, {len(spans(x, y))} places, first {spans(x, y)[:3]}" for (k, x), (_, y) in zip(pa, pb) if x != y)
             bad.append(f"{n}: {what}")
@@ -84,7 +85,7 @@ def main():
           f"; {codes} binaries, {size} bytes; {padding} with only the unused bytes different")
     both = [n for n in names if ra.get(n, ("",))[0] == "ok" == rb.get(n, ("",))[0]]
     if both:
-        for i, what, unit in ((0, "time", 1000), (1, "peak", 1 << 20)):
+        for i, what, unit in ((0, "time", 1000), (1, "heap", 1 << 20)):
             x, y = [[float(r[n][1][i]) / unit for n in both] for r in (ra, rb)]
             r = sorted(q / p for p, q in zip(x, y) if p > (0.02 if i == 0 else 1))
             print(f"  {what}: sum {sum(x):.1f} and {sum(y):.1f}, largest {max(x):.2f} and {max(y):.2f} {'s' if i == 0 else 'MiB'}"
@@ -93,10 +94,16 @@ def main():
         print("  compiled:", ", ".join(f"{v} {k}" for k, v in sorted(stages.items())))
     for line in bad[:12]:
         print("   ", line[:400])
-    wrong = bool(bad) or not count["same"]
+    if "--information" in sys.argv:
+        return 0
+    enough = count["same"] >= 0.95 * len(names)
+    if not enough and "--expect-difference" not in sys.argv:
+        print("  TOO FEW COMPARED")
+    wrong = bool(bad) or not enough
     if "--expect-difference" in sys.argv:
-        wrong = not bad
-        print("  noticed" if bad else "  NOT NOTICED")
+        # Both kinds of files, for they are read in two ways.
+        wrong = len(kinds) < 2
+        print("  noticed" if not wrong else "  NOT NOTICED in both kinds of files")
     return wrong
 
 
