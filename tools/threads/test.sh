@@ -37,6 +37,7 @@ channel() { grep -E "^$1.* name=$2\$" "$out/parent" | head -1 | grep -oE 'channe
 [ "$(channel tid= w-read-1)" = "$(channel tid= w-read-2)" ] || say "the readers of one pipe are on two channels"
 grep -qE '^SAME WAIT .*wait="nanslp"' "$out/parent" && say "a sleep by the clock counts as the same wait"
 grep -E '^threads: done$' "$out/report" > /dev/null || say "no end"
+grep '^  failed' "$out/report" && say "a question to the kernel failed"
 code=0; "$out/threads" no-such-process > "$out/none" || code=$?
 [ $code = 2 ] && grep -q 'no such process among' "$out/none" && grep -q " pid=$pid threads=7 comm=tpwaiters" "$out/none" ||
   say "exit $code without the process: $(head -5 "$out/none")"

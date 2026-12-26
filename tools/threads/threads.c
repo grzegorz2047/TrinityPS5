@@ -198,7 +198,8 @@ static void print_others(int pid)
 {
     struct list all;
 
-    if (ask("the threads of all processes", KERN_PROC_ALL | KERN_PROC_INC_THREAD, 0, &all))
+    /* gives threads by itself; together with KERN_PROC_INC_THREAD the kernel does not know it */
+    if (ask("the threads of all processes", KERN_PROC_ALL, 0, &all))
         return;
     printf("-- other processes, of %zu threads: the same wait as one of pid=%d, no-signal waits, and running\n",
            all.count, pid);
