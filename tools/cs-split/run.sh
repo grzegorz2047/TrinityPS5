@@ -30,7 +30,10 @@ echo "=== a new heap of N time stamps"
 for n in 1000 131000 131072 196608 393216; do for v in old log new; do rm -f d; RADV_TEST_DUMP=d timeout 60 setarch -R ./split ./$v.so spv heap $n 2> err; r=$?; echo "$v n=$n: exit $r $(python3 -c "
 import struct,os
 d=open('d','rb').read() if os.path.exists('d') else b''; at=0; p=[]
-while at<len(d): n,=struct.unpack_from('<I',d,at); p.append(n); at+=4+4*n
+while at<len(d):
+    n,=struct.unpack_from('<I',d,at); p.append(n); at+=4+4*n
+    while struct.unpack_from('<I',d,at)[0]: at+=20
+    at+=20
 print('submissions of',p,'words')") $(grep -a radv/ps5 err)"; [ $v = new ] && [ $r != 0 ] && bad=1; done; done
 echo "=== the lines about words and slow submissions (limits set to 0)"
 for v in log new; do for n in 1000 131000 393216; do RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv heap $n 2>&1 | grep -a radv/ps5 | sed "s/^/$v n=$n: /"; done; done
@@ -39,9 +42,9 @@ for v in old log; do RADV_TEST_LINES=1 timeout 60 ./split ./$v.so spv sparse 2>&
 echo "=== the state at every draw, split against not split"
 for v in old new fault_predicate fault_meta fault_viewport fault_clear fault_second; do for c in plain cond clear xfb query second; do
   rm -f p_$v$c; RADV_TEST_SPLIT=never RADV_TEST_DUMP=p_$v$c setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c"; cat err; bad=1; continue; }
-  for where in draw stamp; do rm -f s; RADV_TEST_SPLIT=$where RADV_TEST_DUMP=s setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c $where"; cat err; bad=1; continue; }
-    echo "--- $v $c, split before each $where"; python3 "$here/pm4.py" p_$v$c s > cmp_${v}_${c}_$where.txt; r=$?; found[$v]=$((${found[$v]:-0} + r)); if [ $v = new ]; then bad=$((bad + r)); cat cmp_${v}_${c}_$where.txt; else grep -vE "^   " cmp_${v}_${c}_$where.txt | head -12; fi; echo "exit $r"; done; done; done
-echo "same words without a split, old and new:"; for c in plain cond clear xfb query second; do cmp p_old$c p_new$c && echo "$c same"; done
+  for where in draw stamp; do rm -f s_$v${c}_$where; RADV_TEST_SPLIT=$where RADV_TEST_DUMP=s_$v${c}_$where setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c $where"; cat err; bad=1; continue; }
+    echo "--- $v $c, split before each $where"; python3 "$here/pm4.py" p_$v$c s_$v${c}_$where > cmp_${v}_${c}_$where.txt; r=$?; found[$v]=$((${found[$v]:-0} + r)); if [ $v = new ]; then bad=$((bad + r)); cat cmp_${v}_${c}_$where.txt; else grep -vE "^   " cmp_${v}_${c}_$where.txt | head -12; fi; echo "exit $r"; done; done; done
+echo "=== the state at every draw without a split, old against new"; for c in plain cond clear xfb query second; do echo -n "$c: "; python3 "$here/pm4.py" --same p_old$c p_new$c || bad=1; done
 for v in "${!found[@]}"; do echo "$v: ${found[$v]} comparison(s) with a difference"; done
 for v in fault_predicate fault_viewport fault_clear fault_second; do [ "${found[$v]}" = 0 ] && { echo "THE FAULT $v WAS NOT FOUND"; bad=1; }; done
 exit $((bad > 0))

@@ -11,6 +11,41 @@ WORK = {0x15: "dispatch", 0x16: "dispatch_ind", 0x24: "draw_ind", 0x25: "draw_in
 KEEP = {0x20: "predication", 0x26: "index_base", 0x13: "index_size", 0x2F: "instances", 0x2A: "index_type"}
 
 
+# The user data of each stage of shaders, and where the number of them in use is.
+USER = {0xB030: 0xB02C, 0xB130: 0xB12C, 0xB230: 0xB22C, 0xB430: 0xB42C, 0xB900: 0xB84C}
+
+
+def user_data(reg):
+    """The register that counts the user data of the stage reg belongs to, and which one reg is."""
+    return next(((rsrc2, (reg - at) // 4) for at, rsrc2 in USER.items() if at <= reg < at + 128), None)
+
+
+def used(k, st, op):
+    """Whether the draw or dispatch op reads k at all, by the state st of the plain run. In doubt it does."""
+    get = lambda kind, reg, none=0: v if isinstance(v := st.get((kind, reg), none), int) else none
+    kind, reg = k
+    if kind in ("index_base", "index_size", "index_type"): return "index" in op
+    if kind == "base": return "ind_" in op + "_"  # the place of the arguments
+    if kind == "instances": return "ind_" not in op + "_"
+    stages = get("ctx", 0x28B54); ngg = stages >> 13 & 1
+    if kind == "sh":
+        if u := user_data(reg):
+            rsrc2 = get("sh", u[0], -1)
+            if rsrc2 >= 0 and u[1] >= (rsrc2 >> 1 & 31 | (rsrc2 >> 27 & 1) << 5 if u[0] != 0xB84C else rsrc2 >> 1 & 31): return False
+        if 0xB100 <= reg < 0xB200: return bool(stages >> 6 & 3) and not ngg  # VS without NGG
+        if 0xB200 <= reg < 0xB400: return bool(ngg or stages >> 3 & 7)  # GS and ES
+        if 0xB400 <= reg < 0xB600: return bool(stages & 7)  # HS and LS
+    if kind == "ctx":
+        if reg == 0x2840C: return "index" in op and get("uconfig", 0x3092C, 1) & 1 == 1  # primitive restart
+        if 0x28644 <= reg < 0x286C4:  # the inputs of the pixel shader
+            n = get("ctx", 0x286D8, 32); return (reg - 0x28644) // 4 < (n & 63) + (n >> 9 & 31)
+        if reg in (0x28708, 0x287FC, 0x28B4C): return bool(ngg)
+        if reg in (0x28A44, 0x28B90): return bool(ngg or stages >> 5 & 1)
+        if reg == 0x28A40: return not ngg
+        if 0x28AD0 <= reg < 0x28B10: return get("ctx", 0x28B94) & 15 != 0  # transform feedback
+    return True
+
+
 def run(path):
     d = open(path, "rb").read(); at = 0; preds = []; work = []; parts = 0; other = collections.Counter()
     while at < len(d):
@@ -30,7 +65,7 @@ def run(path):
             if op in SET:
                 kind, base = SET[op]
                 for k, v in enumerate(body[1:]):
-                    st[kind, base + 4 * ((body[0] & 0xFFFF) + k)] = points.get(v, v) if kind == "sh" else v
+                    st[kind, base + 4 * ((body[0] & 0xFFFF) + k)] = points.get(v, v) if kind == "sh" and user_data(base + 4 * ((body[0] & 0xFFFF) + k)) else v
             elif op == 0x11:
                 st["base", body[0]] = body[1:]
             elif op == 0x20 and body[1] | body[2]:
@@ -39,6 +74,7 @@ def run(path):
                 st["predication", 0] = body[0], "predicate", preds.index(body[1:])
             elif op in KEEP:
                 st[KEEP[op], 0] = body
+                if op == 0x20: del st["predication", 0]  # no predicate
             elif op == 0x9F:  # LOAD_CONTEXT_REG_INDEX: from memory
                 st["ctx", 0x28000 + 4 * (body[2] & 0xFFFF)] = ("load", body[0], body[1], body[3], "predicated" if h & 1 else "always")
             elif op == 0x51:  # CONTEXT_REG_RMW
@@ -54,6 +90,24 @@ def run(path):
     return work, parts, other
 
 
+def same():
+    """pm4.py --same OLD NEW: two drivers that did not split. Their places in memory may differ."""
+    (a, pa, _), (b, pb, _) = run(sys.argv[2]), run(sys.argv[3]); moved = collections.Counter(); bad = [x[0] for x in a] != [x[0] for x in b]
+    def eq(v, w):
+        if isinstance(v, str) and v[:2] == "0x": v, w = int(v, 16), int(w, 16)
+        if isinstance(v, tuple) and isinstance(w, tuple): return len(v) == len(w) and all([eq(p, q) for p, q in zip(v, w)])
+        if v == w: return True
+        if not isinstance(v, int) or not isinstance(w, int): return False
+        moved[w - v & 0xFFFFFFFF] += 1; return (w - v) % 4096 == 0
+    for n, (x, y) in enumerate(zip(a, b)):
+        for k in x[4].keys() | y[4].keys():
+            if k not in x[4] or k not in y[4] or not eq(x[4][k], y[4][k]):
+                bad += 1; print("  differs at", n, x[0], k, x[4].get(k), y[4].get(k))
+    size = [sum(struct.unpack_from("<I", open(p, "rb").read(4))) for p in sys.argv[2:4]]
+    print(f"{len(a)} draws and dispatches, {bad} differences, words of the first submission {size}, moved by {[hex(m) for m in moved]}")
+    return bool(bad or len(moved) > 4)
+
+
 def main():
     (a, pa, oa), (b, pb, ob) = run(sys.argv[1]), run(sys.argv[2])
     verbose = "-v" in sys.argv
@@ -61,12 +115,13 @@ def main():
     bad = 0
     if [x[0] for x in a] != [x[0] for x in b]:
         print("DIFFERENT WORK"); return 1
-    changed, missing, extra = collections.Counter(), collections.defaultdict(list), collections.Counter()
+    changed, missing, extra, unread = collections.Counter(), collections.defaultdict(list), collections.Counter(), collections.Counter()
     for n, (x, y) in enumerate(zip(a, b)):
         if x[1:4] != y[1:4]:
             bad += 1; print("DIFFERENT PACKET", n, x[:4], y[:4])
         for k, v in x[4].items():
-            if k not in y[4]: missing[k].append((n, v))
+            if k not in y[4] and not used(k, x[4], x[0]): unread[k] += 1
+            elif k not in y[4]: missing[k].append((n, v))
             elif y[4][k] != v:
                 # A clear color or depth that the split run loads back from the image instead.
                 w = y[4][k]; bad += not (k[0] == "ctx" and isinstance(v, int) and isinstance(w, tuple) and w[0] == "load" and w[-1] == "always")
@@ -79,11 +134,12 @@ def main():
     f = lambda k: f"{k[0]}:{k[1]:#x}" if isinstance(k[1], int) else str(k)
     print("changed values:", len(changed)); [print("  ", f(k), v, "->", w, "x", c) for (k, v, w), c in list(changed.items())[:40]]
     print("not set after a split:", len(missing)); [print("  ", f(k), "at", [m[0] for m in v][:12], "values", sorted({hex(m[1]) if isinstance(m[1], int) else str(m[1]) for m in v})[:4]) for k, v in sorted(missing.items(), key=str)[:60]]
-    # What earlier work left behind and no later packet sets again would be reset on the console.
+    print("left over from earlier work and not read by the draw:", len(unread), "registers,", sum(unread.values()), "times")
+    # What the draw reads and no packet of its own submission sets would be at its reset value on the console.
     bad += len(missing)
     print("set only in the split run:", [f(k) for k in extra][:20])
     if verbose: print(oa, ob)
     return bool(bad)
 
 
-sys.exit(main())
+sys.exit(same() if sys.argv[1] == "--same" else main())

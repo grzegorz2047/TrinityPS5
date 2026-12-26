@@ -46,4 +46,4 @@ jobs:
         run: bash tools/cs-split/run.sh mesa build out
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "out-${{ matrix.ndebug }}", path: "out/*.txt", if-no-files-found: ignore }
+        with: { name: "out-${{ matrix.ndebug }}", path: "out/*.txt\nout/p_*\nout/s_*", if-no-files-found: ignore }
