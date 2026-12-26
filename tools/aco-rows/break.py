@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""break.py NEW.cpp DIR writes the variants of run.sh: one that counts, six with one fault each, and one
+"""break.py NEW.cpp DIR writes the variants of run.sh: one that counts, one that also keeps all
+arrays as the old code did and compares each new one with them (shadow, and with faults shadow_*), six with one fault each, and one
 that fills each array with nonsense first (old_nonsense: the same for DIR/base.cpp).
 break.py --table LOG sums up what the counting one wrote."""
 import pathlib, re, sys
@@ -46,6 +47,60 @@ text = new
 for kind in ("logical", "linear"):
     write(f"no_{kind}", f"         for (uint32_t pred : block.{kind}_preds)\n            last_reader[pred] = std::max(last_reader[pred], block.index);\n", "")
 write("one_early", "last_reader[block_index] <= current_block->index)", "last_reader[block_index] <= current_block->index + 1)")
+# The old code next to the new one: "shadow" keeps the array of every block to the end, works out what
+# a block starts with from those, as the old reset_block() did, and compares all 512 entries.
+SHADOW = """   std::vector<Idx_array> shadow = std::vector<Idx_array>(program->blocks.size());
+   unsigned long compared = 0;
+
+   ~pr_opt_ctx() { fprintf(stderr, "shadow: %lu arrays of %zu blocks are the same\\n", compared, shadow.size()); }
+
+   void shadow_check(Block* block)
+   {
+      Idx_array& old = shadow[block->index];
+      std::fill(old.begin(), old.end(), not_written_yet);
+      auto merge = [&](const Block::edge_vec& preds, unsigned min_reg, unsigned num_regs)
+      {
+         for (unsigned reg = min_reg; reg < min_reg + num_regs; reg++) {
+            old[reg] = shadow[preds[0]][reg];
+            for (uint32_t pred : preds) {
+               if (old[reg] != shadow[pred][reg])
+                  old[reg] = overwritten_untrackable;
+            }
+         }
+      };
+      if (!block->linear_preds.empty() && (block->kind & block_kind_loop_header)) {
+         std::fill(old.begin(), old.end(), overwritten_untrackable);
+      } else if (!block->linear_preds.empty()) {
+         merge(block->linear_preds, 0, max_sgpr_cnt);
+         merge(block->linear_preds, 251, 3);
+         if (!block->logical_preds.empty())
+            merge(block->logical_preds, min_vgpr, max_vgpr_cnt);
+      }
+      for (unsigned reg = 0; reg < old.size(); reg++) {
+         if (!(old[reg] == regs(block->index)[reg])) {
+            fprintf(stderr, "shadow: block %u register %u differs\\n", block->index, reg);
+            abort();
+         }
+      }
+      compared++;
+   }
+
+"""
+FAULTS = {
+    "shadow": [],
+    "shadow_first_pred": [("for (unsigned i = 1; i < num_preds; ++i) {\n         unsigned pred", "for (unsigned i = 1; i < 1; ++i) {\n         unsigned pred")],
+    "shadow_loop_header": [("         std::fill(regs(block->index).begin(), regs(block->index).end(), overwritten_untrackable);\n",
+                            "         std::fill(regs(block->index).begin(), regs(block->index).end(), not_written_yet);\n")],
+    "shadow_leftovers": [("         std::fill(regs(block->index).begin() + max_sgpr_cnt, regs(block->index).begin() + 251,\n                   not_written_yet);\n", "")],
+}
+for name, faults in FAULTS.items():
+    changed = text
+    for old, new in [("   Idx_array& regs(unsigned block_index)\n", SHADOW + "   Idx_array& regs(unsigned block_index)\n"),
+                     ("   void finish_block()\n   {\n", "   void finish_block()\n   {\n      shadow[current_block->index] = regs(current_block->index);\n"),
+                     ("ctx.reset_block(&block);\n", "ctx.reset_block(&block);\n      ctx.shadow_check(&block);\n"), *faults]:
+        assert changed.count(old) == 1, (name, old, changed.count(old))
+        changed = changed.replace(old, new)
+    (out / f"{name}.cpp").write_text(changed)
 # Faults in what an array holds, not in how long it lives.
 write("first_pred", "for (unsigned i = 1; i < num_preds; ++i) {\n         unsigned pred", "for (unsigned i = 1; i < 1; ++i) {\n         unsigned pred")
 write("no_merge", "      /* Mark overwritten if it doesn't match with other predecessors. */\n",

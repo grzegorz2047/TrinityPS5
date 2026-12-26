@@ -15,7 +15,7 @@ variant base "$work/base.cpp"
 patch -d "$src" -p1 -s < "$here/aco-postra-rows.patch"; cp "$src/$file" "$work/new.cpp"
 variant new "$work/new.cpp"
 python3 "$here/break.py" "$work/new.cpp" "$work"
-for v in rows nonsense old_nonsense no_logical no_linear one_early first_pred no_merge loop_header; do variant $v "$work/$v.cpp"; done
+for v in shadow shadow_first_pred shadow_loop_header shadow_leftovers rows nonsense old_nonsense no_logical no_linear one_early first_pred no_merge loop_header; do variant $v "$work/$v.cpp"; done
 cp "$work/new.cpp" "$src/$file"
 
 python3 "$here/gen.py" "$work/glsl"; mkdir -p "$work/spv" "$work/spv_big"
@@ -32,7 +32,7 @@ make() { # VARIANT GPU OUT
   pre="$build/$shim"; case $3 in *meter_*) pre="$work/meter.so $pre";; esac
   MESA_SHADER_CACHE_DISABLE=true AMDGPU_GPU_ID=$2 LD_PRELOAD="$pre" timeout 1500 setarch -R "$work/compile" "$work/$1.so" "$work/$set" "$work/out/$3/$2" > "$work/out/$3/$2.txt" 2> "$work/out/$3/$2.err"; }
 export -f make; export work build shim
-jobs=(); for g in $gpus; do jobs+=("base $g base" "new $g new"); done
+jobs=(); for g in $gpus; do jobs+=("base $g base" "new $g new" "shadow $g shadow"); done; jobs+=("shadow gfx1013 big_shadow"); for v in first_pred loop_header leftovers; do jobs+=("shadow_$v gfx1013 shadow_$v"); done
 jobs+=("base gfx1013 meter_base" "new gfx1013 meter_new" "base gfx1013 big_meter_base" "new gfx1013 big_meter_new" "base gfx1013 again" "rows gfx1013 rows" "rows navi31 rows" "nonsense gfx1013 nonsense" "nonsense vega10 nonsense" "old_nonsense gfx1013 old_nonsense"); for v in no_logical no_linear one_early first_pred no_merge loop_header; do jobs+=("$v gfx1013 $v"); done
 mkdir -p "$work/out"; printf '%s\n' "${jobs[@]}" | xargs -P"$(nproc)" -L1 bash -c 'make "$0" "$1" "$2" || echo "$0 $1: exit $?" > "$work/out/$2/$1.failed"'
 
@@ -43,11 +43,19 @@ for g in $gpus; do
   if diff -rq "$o/base/$g" "$o/new/$g" > "$work/diff.txt"; then echo "same      $g: $n of $n files, $size bytes. $(cat "$o/new/$g.txt")"; else echo "DIFFERENT $g: $(wc -l < "$work/diff.txt") of $n"; head -5 "$work/diff.txt"; bad=1; fi
 done
 diff -rq "$o/base/gfx1013" "$o/again/gfx1013" > /dev/null && echo "same      the old driver twice" || { echo "DIFFERENT the old driver twice: the comparison means nothing"; bad=1; }
+echo "each array compared with the one that the old code makes, for every block:"
+for r in $(printf 'shadow/%s ' $gpus) big_shadow/gfx1013; do
+  # A driver that finds a difference stops there, so the count is only complete without a failure.
+  if [ -e "$o/$r.failed" ] || ! diff -rq "$o/${r/shadow/base}" "$o/$r" > /dev/null 2>&1 && [[ $r != big_* ]]; then echo "DIFFERENT $r: $(grep -m1 -E 'shadow: block|Assert' "$o/$r.err")"; bad=1
+  else awk -v r="$r" '/^shadow: .* are the same/{n+=$2; s++} END{if (!n) exit 1; printf "same      %s: %d arrays in %d shaders\n", r, n, s}' "$o/$r.err" || { echo "NOTHING COMPARED $r"; bad=1; }; fi
+done
+for v in first_pred loop_header leftovers; do if grep -qm1 "shadow: block" "$o/shadow_$v/gfx1013.err" && [ -e "$o/shadow_$v/gfx1013.failed" ]; then echo "noticed   $v: $(grep -m1 'shadow: block' "$o/shadow_$v/gfx1013.err")"; else echo "NOT NOTICED $v by the comparison of arrays"; bad=1; fi; done
+echo "the machine code alone:"
 for g in gfx1013 vega10; do diff -rq "$o/new/$g" "$o/nonsense/$g" > "$work/diff.txt" && echo "same      nonsense in new arrays, $g" || { echo "DIFFERENT nonsense in new arrays, $g"; bad=1; }; done
 echo "for information: the old driver with nonsense in its arrays: $( (diff -rq "$o/base/gfx1013" "$o/old_nonsense/gfx1013" || true) | wc -l) files differ"
 for v in no_logical no_linear one_early first_pred no_merge loop_header; do
   if [ -e "$o/$v/gfx1013.failed" ]; then echo "noticed   $v: $(cat "$o/$v/gfx1013.failed") $(grep -am1 -i assert "$o/$v/gfx1013.err" | cut -c1-160)"
-  elif diff -rq "$o/base/gfx1013" "$o/$v/gfx1013" > "$work/diff.txt"; then echo "NOT NOTICED $v"; [ $v = loop_header ] || bad=1
+  elif diff -rq "$o/base/gfx1013" "$o/$v/gfx1013" > "$work/diff.txt"; then echo "not seen  $v: no shader here shows it in its code, see the comparison of arrays"; [[ $v = loop_header || $v = first_pred ]] || bad=1
   else echo "noticed   $v: $(wc -l < "$work/diff.txt") files differ"; fi
 done
 diff -rq "$o/base/gfx1013" "$o/rows/gfx1013" > /dev/null || { echo "DIFFERENT the driver that counts"; bad=1; }
