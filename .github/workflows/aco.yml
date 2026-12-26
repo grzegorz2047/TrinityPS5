@@ -1,7 +1,7 @@
 name: ACO live sets
 on:
   push:
-    branches: [aco-live-sets]
+    branches: [aco-o2-check]
 permissions:
   contents: read
 concurrency:
@@ -41,7 +41,7 @@ jobs:
             -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
             -Dbuild-tests=false -Dallow-fallback-for=libdrm --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
       - name: Build and compare
-        run: bash tools/aco-rows/live.sh mesa build out
+        run: bash tools/aco-rows/o2.sh mesa build out
       - name: Mesa's own tests of the compiler, with the patch
         if: matrix.ndebug == 'false' && !cancelled()
         run: ninja -C build src/amd/compiler/tests/aco_tests | tail -2 && meson test -C build --no-rebuild aco_tests --print-errorlogs
