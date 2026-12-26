@@ -28,3 +28,12 @@ m = root / "meson.build"; t = m.read_text()
 if "gs_compute_stubs" not in t:
     assert t.count("if with_radv_ps5\n") >= 1
     m.write_text(t.replace("if with_radv_ps5\n", "if not with_radv_ps5\n  libradv_files += files('gs_compute_stubs.c')\nendif\nif with_radv_ps5\n", 1))
+
+# libdrm asks the kernel for this bit, and the simulated kernel does not know it. It only matters for
+# sparse buffers, which the test has none of, and it is the same for all drivers that are compared.
+g = pathlib.Path(sys.argv[1]) / "src/amd/common/ac_gpu_info.c"; t = g.read_text()
+call = "      r = ac_drm_query_sw_info(dev, amdgpu_sw_info_address_prt_wa_control_bit, &info->address_prt_wa_control_bit);\n"
+if call in t:
+    g.write_text(t.replace(call, "      info->address_prt_wa_control_bit = 47;\n      r = 0;\n"))
+else:
+    assert "address_prt_wa_control_bit = 47" in t

@@ -33,7 +33,7 @@ mkdir -p "$work/out"; printf '%s\n' "${jobs[@]}" | xargs -P"$(nproc)" -L1 bash -
 
 bad=0; o="$work/out"
 for g in $gpus; do
-  if [ -e "$o/base/$g.failed" ] || [ -e "$o/new/$g.failed" ]; then echo "FAIL $g did not run"; tail -3 "$o"/{base,new}/"$g".err; bad=1; continue; fi
+  if [ -e "$o/base/$g.failed" ] || [ -e "$o/new/$g.failed" ]; then echo "FAIL $g did not run"; tail -n 3 "$o/base/$g.err"; tail -n 3 "$o/new/$g.err"; bad=1; continue; fi
   n=$(ls "$o/base/$g" | wc -l); size=$(du -sb "$o/base/$g" | cut -f1)
   if diff -rq "$o/base/$g" "$o/new/$g" > "$work/diff.txt"; then echo "same      $g: $n of $n files, $size bytes. $(cat "$o/new/$g.txt")"; else echo "DIFFERENT $g: $(wc -l < "$work/diff.txt") of $n"; head -5 "$work/diff.txt"; bad=1; fi
 done
