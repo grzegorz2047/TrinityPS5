@@ -5,11 +5,11 @@
 set -eu
 cd "$(dirname "$0")"
 out=$(mktemp -d /tmp/threads-test.XXXXXX)
-flags="-std=gnu11 -O2 -Wall -Wextra -Werror"
+flags="-std=gnu11 -O2 -Wall -Wextra -Werror -pthread"
 cc $flags -o "$out/threads" threads.c
 # as a kernel would answer that has 8 bytes more in its records, at one of these places
 for gap in 72 394 472 604 896 928 1088; do cc $flags -DTEST_GAP_AT=$gap -o "$out/threads-$gap" threads.c; done
-cc $flags -pthread -o "$out/tpwaiters" waiters.c
+cc $flags -o "$out/tpwaiters" waiters.c
 "$out/tpwaiters" "$out/locked" > "$out/ready" &
 trap 'pkill -9 tpwaiters || true' EXIT
 for i in $(jot 30); do grep -q ready "$out/ready" && break; sleep 1; done
