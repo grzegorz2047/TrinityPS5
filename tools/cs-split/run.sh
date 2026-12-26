@@ -1,0 +1,39 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# run.sh MESA BUILD WORK: the tests of log.patch and split.patch on the PC model of the PS5 driver.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd); src=$(cd "$1" && pwd); build=$(cd "$2" && pwd); mkdir -p "$3/spv"; work=$(cd "$3" && pwd)
+export MESA_SHADER_CACHE_DISABLE=true
+so=src/amd/vulkan/libvulkan_radeon.so
+make_so() { ninja -C "$build" $so > "$work/$1.log" 2>&1 || { grep -E "error|warning: unused|undefined" "$work/$1.log" | head -20; tail -5 "$work/$1.log"; exit 1; }; cp "$build/$so" "$work/$1.so"
+  grep -E "warning:" "$work/$1.log" | grep -E "radv_ps5_cs|radv_cmd_buffer|radv_query" | sort -u | head -5; }
+snap() { rm -rf "$work/keep"; mkdir "$work/keep"; (cd "$src" && cp --parents src/amd/vulkan/{radv_cmd_buffer.c,radv_cmd_buffer.h,radv_query.c,radv_radeon_winsys.h,winsys/ps5/radv_ps5_cs.c,winsys/ps5/radv_ps5_winsys.h,winsys/ps5/radv_ps5_platform.c} "$work/keep"); }
+back() { cp -r "$work/keep/." "$src/"; find "$work/keep" -type f -printf '%P\n' | (cd "$src" && xargs touch); }
+snap; python3 "$here/model.py" "$src"; make_so old; back
+patch -d "$src" -p1 -s < "$here/log.patch"; snap; python3 "$here/model.py" "$src"; make_so log; back
+patch -d "$src" -p1 -s < "$here/split.patch"; snap; python3 "$here/model.py" "$src"; make_so new
+# Faults that the comparison has to notice.
+f=$src/src/amd/vulkan/radv_cmd_buffer.c
+cp $f "$work/f.c"; python3 - "$f" <<'P'
+import sys; p=sys.argv[1]; t=open(p).read(); a="if (cond_render->type != -1 && cmd_buffer->qf == RADV_QUEUE_GENERAL) {"; assert t.count(a)==1; open(p,"w").write(t.replace(a,"if (0) {"))
+P
+make_so fault_predicate; cp "$work/f.c" $f
+sed -i 's/if (state->cond_render.enabled && meta)/if (0)/' $f; make_so fault_meta; cp "$work/f.c" $f
+sed -i 's/state->dirty_dynamic |= RADV_DYNAMIC_ALL;/state->dirty_dynamic |= RADV_DYNAMIC_ALL \& ~RADV_DYNAMIC_VIEWPORT;/' $f; cmp -s "$work/f.c" $f && echo "NO FAULT MADE"; make_so fault_viewport; cp "$work/f.c" $f
+cd "$work"; g() { glslangValidator -V --target-env vulkan1.3 "$@" > glsl.txt || { cat glsl.txt; exit 1; }; }
+g -o spv/vert.spv "$here/split.vert"; g -DXFB -o spv/vertx.spv "$here/split.vert"; g -o spv/fraga.spv "$here/split.frag"; g -DB -o spv/fragb.spv "$here/split.frag"; g -o spv/comp.spv "$here/split.comp"
+gcc -O1 -Wall -I "$src/include" "$here/split.c" -ldl -o split || exit 1
+bad=0
+echo "=== a new heap of N time stamps"
+for n in 1000 131000 131072 196608 393216; do for v in old log new; do rm -f d; RADV_TEST_DUMP=d timeout 60 setarch -R ./split ./$v.so spv heap $n 2> err; r=$?; echo "$v n=$n: exit $r $(python3 -c "
+import struct,os
+d=open('d','rb').read() if os.path.exists('d') else b''; at=0; p=[]
+while at<len(d): n,=struct.unpack_from('<I',d,at); p.append(n); at+=4+4*n
+print('submissions of',p,'words')") $(grep -a radv/ps5 err)"; [ $v = new ] && [ $r != 0 ] && bad=1; done; done
+echo "=== the state at every draw, split against not split"
+for v in old log new fault_predicate fault_meta fault_viewport; do for c in plain cond xfb query; do
+  rm -f p_$v$c; RADV_TEST_SPLIT=never RADV_TEST_DUMP=p_$v$c setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c"; cat err; bad=1; continue; }
+  for where in draw stamp; do rm -f s; RADV_TEST_SPLIT=$where RADV_TEST_DUMP=s setarch -R ./split ./$v.so spv $c 2> err || { echo "FAILED $v $c $where"; cat err; bad=1; continue; }
+    echo "--- $v $c, split before each $where"; python3 "$here/pm4.py" p_$v$c s > cmp_${v}_${c}_$where.txt; r=$?; if [ $v = new ]; then cat cmp_${v}_${c}_$where.txt; else grep -vE "^   " cmp_${v}_${c}_$where.txt | head -12; fi; echo "exit $r"; done; done; done
+echo "same words without a split, old and new:"; for c in plain cond xfb query; do cmp p_old$c p_new$c && echo "$c same"; done
+exit $bad

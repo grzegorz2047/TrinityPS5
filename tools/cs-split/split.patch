@@ -1,0 +1,144 @@
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index 5164cff..18e9fb3 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -13940,20 +13940,21 @@ static uint32_t
+ radv_split_put_off_reasons(const struct radv_cmd_buffer *cmd_buffer)
+ {
+    const struct radv_cmd_state *state = &cmd_buffer->state;
++   /* The queries that a meta operation has suspended still run. */
++   const struct radv_meta_saved_state *meta = state->meta.inside_meta_op ? &state->meta : NULL;
+    uint32_t why = 0;
+ 
+    if (state->streamout.streamout_enabled)
+       why |= RADV_SPLIT_PUT_OFF_STREAMOUT;
+-   if (state->streamout.hw_enabled_mask)
+-      why |= RADV_SPLIT_PUT_OFF_STREAMOUT_MASK;
+-   if (state->cond_render.enabled)
+-      why |= RADV_SPLIT_PUT_OFF_COND_RENDER;
+-   if (state->active_occlusion_queries)
++   if (state->cond_render.enabled && meta)
++      why |= RADV_SPLIT_PUT_OFF_META_PREDICATE;
++   if (state->active_occlusion_queries || (meta && meta->active_occlusion_queries))
+       why |= RADV_SPLIT_PUT_OFF_OCCLUSION_QUERY;
+    if (state->active_pipeline_queries || state->active_emulated_pipeline_queries || state->active_pipeline_ace_queries)
+       why |= RADV_SPLIT_PUT_OFF_PIPELINE_QUERY;
+    if (state->active_prims_gen_queries || state->active_prims_xfb_queries || state->active_emulated_prims_gen_queries ||
+-       state->active_emulated_prims_xfb_queries)
++       state->active_emulated_prims_xfb_queries ||
++       (meta && (meta->active_emulated_prims_gen_queries || meta->active_emulated_prims_xfb_queries)))
+       why |= RADV_SPLIT_PUT_OFF_PRIMS_QUERY;
+    if (state->render.active && !state->render.has_image_views)
+       why |= RADV_SPLIT_PUT_OFF_INHERITED_RENDERING;
+@@ -13962,12 +13963,12 @@ radv_split_put_off_reasons(const struct radv_cmd_buffer *cmd_buffer)
+ 
+ /* A winsys whose submissions each start from reset GPU state and hold a
+  * limited number of words (the PlayStation 5's) asks for a long stream to be
+- * split. The split falls before a draw or dispatch, and from there the command
+- * buffer re-emits its state as if it had just begun, everything it has bound
+- * kept: the submission after the split starts with the same preamble. State
+- * that re-emission does not restore (streamout, conditional rendering, active
+- * queries, an inherited render pass) defers the split until it ends. */
+-static void
++ * split. The split falls before a draw, dispatch or timestamp, and from there
++ * the command buffer re-emits its state as if it had just begun, everything it
++ * has bound kept: the submission after the split starts with the same preamble.
++ * State that re-emission does not restore (streamout, active queries, an
++ * inherited render pass) defers the split until it ends. */
++void
+ radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)
+ {
+    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+@@ -13985,6 +13986,14 @@ radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)
+ 
+    device->ws->cs_split(cs->b);
+ 
++   /* The application's predicate. A meta operation without a predicate of its
++    * own leaves it as it is. */
++   const struct radv_cond_render_state *const cond_render = &state->cond_render;
++   if (cond_render->type != -1 && cmd_buffer->qf == RADV_QUEUE_GENERAL) {
++      radv_emit_set_predication_state(cmd_buffer, cond_render->type, cond_render->op,
++                                      cond_render->emulated_va ? cond_render->emulated_va : cond_render->user_va);
++   }
++
+    /* What the hardware holds is what a command buffer begins with. */
+    ac_init_tracked_regs(&cs->tracked_regs, &pdev->info, false);
+    state->emitted_vs_prolog = NULL;
+diff --git a/src/amd/vulkan/radv_cmd_buffer.h b/src/amd/vulkan/radv_cmd_buffer.h
+index 0c663fb..f72fae1 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.h
++++ b/src/amd/vulkan/radv_cmd_buffer.h
+@@ -852,6 +852,8 @@ uint32_t radv_init_dcc(struct radv_cmd_buffer *cmd_buffer, struct radv_image *im
+ 
+ void radv_emit_cache_flush(struct radv_cmd_buffer *cmd_buffer);
+ 
++void radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer);
++
+ void radv_emit_set_predication_state(struct radv_cmd_buffer *cmd_buffer, bool draw_visible, unsigned pred_op,
+                                      uint64_t va);
+ 
+diff --git a/src/amd/vulkan/radv_query.c b/src/amd/vulkan/radv_query.c
+index b75ab82..188be15 100644
+--- a/src/amd/vulkan/radv_query.c
++++ b/src/amd/vulkan/radv_query.c
+@@ -2935,6 +2935,10 @@ radv_CmdWriteTimestamp2(VkCommandBuffer commandBuffer, VkPipelineStageFlags2 sta
+       return;
+    }
+ 
++   /* A new query heap may be filled with hundreds of thousands of timestamps in
++    * a row, with no draw or dispatch among them. */
++   radv_split_cmd_stream_if_due(cmd_buffer);
++
+    if (instance->drirc.debug.flush_before_timestamp_write) {
+       /* Make sure previously launched waves have finished */
+       cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_PS_PARTIAL_FLUSH | RADV_CMD_FLAG_CS_PARTIAL_FLUSH;
+diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
+index 7ce501e..b6eae35 100644
+--- a/src/amd/vulkan/radv_radeon_winsys.h
++++ b/src/amd/vulkan/radv_radeon_winsys.h
+@@ -178,12 +178,12 @@ struct radeon_winsys_bo {
+ /* The state that a split (cs_split) cannot bring back, or does not yet. */
+ enum radv_split_put_off {
+    RADV_SPLIT_PUT_OFF_STREAMOUT = 1 << 0,
+-   RADV_SPLIT_PUT_OFF_STREAMOUT_MASK = 1 << 1,
+-   RADV_SPLIT_PUT_OFF_COND_RENDER = 1 << 2,
+-   RADV_SPLIT_PUT_OFF_OCCLUSION_QUERY = 1 << 3,
+-   RADV_SPLIT_PUT_OFF_PIPELINE_QUERY = 1 << 4,
+-   RADV_SPLIT_PUT_OFF_PRIMS_QUERY = 1 << 5,
+-   RADV_SPLIT_PUT_OFF_INHERITED_RENDERING = 1 << 6,
++   /* The predicate of an operation of the driver's own. */
++   RADV_SPLIT_PUT_OFF_META_PREDICATE = 1 << 1,
++   RADV_SPLIT_PUT_OFF_OCCLUSION_QUERY = 1 << 2,
++   RADV_SPLIT_PUT_OFF_PIPELINE_QUERY = 1 << 3,
++   RADV_SPLIT_PUT_OFF_PRIMS_QUERY = 1 << 4,
++   RADV_SPLIT_PUT_OFF_INHERITED_RENDERING = 1 << 5,
+ };
+ 
+ struct radv_winsys_submit_info {
+@@ -319,7 +319,7 @@ struct radeon_winsys {
+    /* Only for a winsys whose submissions each start from reset GPU state and
+     * hold a limited number of words (the PlayStation 5's); NULL otherwise.
+     * cs_split_due says the stream should start a new submission before its
+-    * next draw or dispatch, and cs_split marks that point: the command buffer
++    * next draw, dispatch or timestamp, and cs_split marks that point: the command buffer
+     * re-emits all of its state after it. */
+    bool (*cs_split_due)(struct ac_cmdbuf *cs);
+    void (*cs_split)(struct ac_cmdbuf *cs);
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+index 9265b70..36a3370 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+@@ -559,10 +559,10 @@ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)
+ static const char *
+ radv_ps5_put_off_names(uint32_t put_off, uint32_t words, char *buf, size_t size)
+ {
+-   static const char *const names[] = {"streamout",       "streamout_mask", "conditional_rendering", "occlusion_query",
+-                                       "pipeline_query",  "prims_query",    "inherited_rendering"};
++   static const char *const names[] = {"streamout",      "meta_predicate", "occlusion_query",
++                                       "pipeline_query", "prims_query",    "inherited_rendering"};
+    if (!put_off)
+-      return words > RADV_PS5_SPLIT_DUE_DW ? "no_draw_or_dispatch" : "none";
++      return words > RADV_PS5_SPLIT_DUE_DW ? "no_place_for_a_split" : "none";
+    size_t used = 0;
+    buf[0] = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {

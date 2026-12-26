@@ -1,0 +1,45 @@
+name: Splitting long submissions
+on:
+  push:
+    branches: [cs-split]
+permissions:
+  contents: read
+concurrency:
+  group: cs-split
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        ndebug: ["false", "true"]
+    name: PC model (ndebug=${{ matrix.ndebug }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      MESA: https://github.com/mpereiraesaa/PS5_Mesa.git
+      MESA_REV: 01d70579b8d410d6a482e36c6f184798ae4c83ad
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: grzegorz2047/TrinityXSX, path: xsx, sparse-checkout: patches/ps5-mesa }
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy ninja-build glslang-tools bison flex libelf-dev zlib1g-dev pkg-config
+          pip install --break-system-packages --quiet 'meson>=1.4' mako pyyaml packaging
+      - run: |
+          git init -q mesa && cd mesa
+          git fetch -q --depth 1 "$MESA" "$MESA_REV" && git checkout -q FETCH_HEAD
+          for p in ../xsx/patches/ps5-mesa/*.patch; do git apply "$p"; done
+      - name: Configure
+        run: |
+          meson setup build mesa -Dbuildtype=debugoptimized -Db_ndebug=${{ matrix.ndebug }} -Doptimization=1 -Ddebug=false \
+            -Dvulkan-drivers=amd -Dradv-winsys=ps5 -Dgallium-drivers= -Dplatforms= -Dllvm=disabled -Dvideo-codecs= -Dvulkan-layers= \
+            -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
+            -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dbuild-tests=false \
+            || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
+      - name: Test
+        run: bash tools/cs-split/run.sh mesa build out
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-${{ matrix.ndebug }}", path: "out/*.txt", if-no-files-found: ignore }

@@ -1,0 +1,440 @@
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index be614ac..5164cff 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -13935,6 +13935,31 @@ radv_bind_graphics_shaders(struct radv_cmd_buffer *cmd_buffer)
+    }
+ }
+ 
++/* Why the command buffer cannot be split here (enum radv_split_put_off). */
++static uint32_t
++radv_split_put_off_reasons(const struct radv_cmd_buffer *cmd_buffer)
++{
++   const struct radv_cmd_state *state = &cmd_buffer->state;
++   uint32_t why = 0;
++
++   if (state->streamout.streamout_enabled)
++      why |= RADV_SPLIT_PUT_OFF_STREAMOUT;
++   if (state->streamout.hw_enabled_mask)
++      why |= RADV_SPLIT_PUT_OFF_STREAMOUT_MASK;
++   if (state->cond_render.enabled)
++      why |= RADV_SPLIT_PUT_OFF_COND_RENDER;
++   if (state->active_occlusion_queries)
++      why |= RADV_SPLIT_PUT_OFF_OCCLUSION_QUERY;
++   if (state->active_pipeline_queries || state->active_emulated_pipeline_queries || state->active_pipeline_ace_queries)
++      why |= RADV_SPLIT_PUT_OFF_PIPELINE_QUERY;
++   if (state->active_prims_gen_queries || state->active_prims_xfb_queries || state->active_emulated_prims_gen_queries ||
++       state->active_emulated_prims_xfb_queries)
++      why |= RADV_SPLIT_PUT_OFF_PRIMS_QUERY;
++   if (state->render.active && !state->render.has_image_views)
++      why |= RADV_SPLIT_PUT_OFF_INHERITED_RENDERING;
++   return why;
++}
++
+ /* A winsys whose submissions each start from reset GPU state and hold a
+  * limited number of words (the PlayStation 5's) asks for a long stream to be
+  * split. The split falls before a draw or dispatch, and from there the command
+@@ -13952,12 +13977,11 @@ radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)
+ 
+    if (likely(!device->ws->cs_split_due) || !device->ws->cs_split_due(cs->b))
+       return;
+-   if (state->streamout.streamout_enabled || state->streamout.hw_enabled_mask || state->cond_render.enabled ||
+-       state->active_occlusion_queries || state->active_pipeline_queries || state->active_emulated_pipeline_queries ||
+-       state->active_pipeline_ace_queries || state->active_prims_gen_queries || state->active_prims_xfb_queries ||
+-       state->active_emulated_prims_gen_queries || state->active_emulated_prims_xfb_queries ||
+-       (state->render.active && !state->render.has_image_views))
++   const uint32_t why = radv_split_put_off_reasons(cmd_buffer);
++   if (why) {
++      device->ws->cs_split_put_off(cs->b, why);
+       return;
++   }
+ 
+    device->ws->cs_split(cs->b);
+ 
+diff --git a/src/amd/vulkan/radv_radeon_winsys.h b/src/amd/vulkan/radv_radeon_winsys.h
+index 531ff6b..7ce501e 100644
+--- a/src/amd/vulkan/radv_radeon_winsys.h
++++ b/src/amd/vulkan/radv_radeon_winsys.h
+@@ -175,6 +175,17 @@ struct radeon_winsys_bo {
+    uint64_t obj_id;
+ };
+ 
++/* The state that a split (cs_split) cannot bring back, or does not yet. */
++enum radv_split_put_off {
++   RADV_SPLIT_PUT_OFF_STREAMOUT = 1 << 0,
++   RADV_SPLIT_PUT_OFF_STREAMOUT_MASK = 1 << 1,
++   RADV_SPLIT_PUT_OFF_COND_RENDER = 1 << 2,
++   RADV_SPLIT_PUT_OFF_OCCLUSION_QUERY = 1 << 3,
++   RADV_SPLIT_PUT_OFF_PIPELINE_QUERY = 1 << 4,
++   RADV_SPLIT_PUT_OFF_PRIMS_QUERY = 1 << 5,
++   RADV_SPLIT_PUT_OFF_INHERITED_RENDERING = 1 << 6,
++};
++
+ struct radv_winsys_submit_info {
+    enum amd_ip_type ip_type;
+    int queue_index;
+@@ -312,6 +323,9 @@ struct radeon_winsys {
+     * re-emits all of its state after it. */
+    bool (*cs_split_due)(struct ac_cmdbuf *cs);
+    void (*cs_split)(struct ac_cmdbuf *cs);
++   /* A split was due and could not be made: why (enum radv_split_put_off).
++    * For the winsys's messages only. */
++   void (*cs_split_put_off)(struct ac_cmdbuf *cs, uint32_t why);
+ 
+    /* Only for a winsys whose system software owns the tessellation factor
+     * ring's registers (the PS5's); NULL otherwise. The ring a context's
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+index eeb9e74..9265b70 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+@@ -6,6 +6,7 @@
+ 
+ #include "radv_ps5_winsys.h"
+ 
++#include <inttypes.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -119,6 +120,7 @@ radv_ps5_cs_grow(struct ac_cmdbuf *base, size_t min_size)
+       .cdw = cs->base.cdw,
+       .max_dw = cs->base.max_dw,
+       .starts_submission = cs->buf_starts_submission,
++      .put_off = cs->put_off,
+    };
+    const uint64_t wanted = MAX2((uint64_t)min_size + 16, (uint64_t)cs->base.max_dw * 2);
+    const uint32_t max_dw = (uint32_t)MAX2(MIN2(wanted, RADV_PS5_CS_MAX_CHUNK_DW), (uint64_t)min_size + 16);
+@@ -136,6 +138,7 @@ radv_ps5_cs_grow(struct ac_cmdbuf *base, size_t min_size)
+    }
+    cs->words_in_chunks += done.cdw;
+    cs->buf_starts_submission = false;
++   cs->put_off = 0;
+ }
+ 
+ static void
+@@ -195,6 +198,7 @@ radv_ps5_cs_reset(struct ac_cmdbuf *base)
+    cs->base.reserved_dw = 0;
+    cs->buf_starts_submission = false;
+    cs->split_at = 0;
++   cs->put_off = 0;
+    cs->status = VK_SUCCESS;
+ }
+ 
+@@ -263,6 +267,13 @@ radv_ps5_cs_split(struct ac_cmdbuf *base)
+       return;
+    cs->buf_starts_submission = true;
+    cs->split_at = radv_ps5_cs_words(cs);
++   cs->put_off = 0;
++}
++
++static void
++radv_ps5_cs_split_put_off(struct ac_cmdbuf *base, uint32_t why)
++{
++   radv_ps5_cs(base)->put_off |= why;
+ }
+ 
+ static void
+@@ -282,12 +293,14 @@ radv_ps5_cs_execute_secondary(struct ac_cmdbuf *parent_base, struct ac_cmdbuf *c
+       if (parent->base.max_dw - parent->base.cdw < chunk->cdw)
+          radv_ps5_cs_grow(&parent->base, chunk->cdw);
+       radv_ps5_cs_append(parent, chunk->words, chunk->cdw);
++      parent->put_off |= chunk->put_off;
+    }
+    if (child->buf_starts_submission)
+       radv_ps5_cs_split(&parent->base);
+    if (parent->base.max_dw - parent->base.cdw < child->base.cdw)
+       radv_ps5_cs_grow(&parent->base, child->base.cdw);
+    radv_ps5_cs_append(parent, child->base.buf, child->base.cdw);
++   parent->put_off |= child->put_off;
+ }
+ 
+ static void
+@@ -419,19 +432,30 @@ radv_ps5_queue_retire(struct radv_ps5_queue *queue)
+    }
+ }
+ 
++/* Where a claim spent its time: waiting for a free record, for room in the
++ * ring, or for memory of its own; and the last submission it waited for. */
++struct radv_ps5_claim_times {
++   int64_t record_ns, ring_ns, memory_ns;
++   uint64_t waited_for;
++};
++
+ /* Words for a submission of count words: a ring range the GPU no longer reads,
+  * or a buffer of its own for one too large for the ring. Called with the submit
+  * lock held; records the claim for seq. */
+ static uint32_t *
+-radv_ps5_queue_claim(struct radv_ps5_queue *queue, uint32_t count, uint64_t seq)
++radv_ps5_queue_claim(struct radv_ps5_queue *queue, uint32_t count, uint64_t seq, struct radv_ps5_claim_times *times)
+ {
++   int64_t at = os_time_get_nano();
+    radv_ps5_queue_retire(queue);
+    while (queue->in_flight_count == RADV_PS5_MAX_IN_FLIGHT) {
+       const uint64_t oldest = queue->in_flight[queue->in_flight_first].seq;
++      times->waited_for = oldest;
+       if (!radv_ps5_queue_wait_seq(queue, oldest, OS_TIMEOUT_INFINITE))
+          return NULL;
+       radv_ps5_queue_retire(queue);
+    }
++   times->record_ns = os_time_get_nano() - at;
++   at += times->record_ns;
+    struct radv_ps5_in_flight *const claim =
+       &queue->in_flight[(queue->in_flight_first + queue->in_flight_count) % RADV_PS5_MAX_IN_FLIGHT];
+    *claim = (struct radv_ps5_in_flight){.seq = seq, .dedicated = {.physical = -1}};
+@@ -439,6 +463,7 @@ radv_ps5_queue_claim(struct radv_ps5_queue *queue, uint32_t count, uint64_t seq)
+    if (count > RADV_PS5_RING_WORDS / 2) {
+       if (!radv_ps5_memory_alloc((uint64_t)count * 4, RADV_PS5_LARGE_BYTES, true, &claim->dedicated))
+          return NULL;
++      times->memory_ns = os_time_get_nano() - at;
+       queue->in_flight_count++;
+       return (uint32_t *)claim->dedicated.cpu;
+    }
+@@ -454,9 +479,12 @@ radv_ps5_queue_claim(struct radv_ps5_queue *queue, uint32_t count, uint64_t seq)
+          &queue->in_flight[(queue->in_flight_first + i) % RADV_PS5_MAX_IN_FLIGHT];
+       if (record->dedicated.cpu || record->end <= start || end <= record->start)
+          continue;
++      if (radv_ps5_queue_poll(queue) < record->seq)
++         times->waited_for = record->seq;
+       if (!radv_ps5_queue_wait_seq(queue, record->seq, OS_TIMEOUT_INFINITE))
+          return NULL;
+    }
++   times->ring_ns = os_time_get_nano() - at;
+    radv_ps5_queue_retire(queue);
+    claim->start = start;
+    claim->end = end;
+@@ -475,7 +503,11 @@ radv_ps5_queue_claim(struct radv_ps5_queue *queue, uint32_t count, uint64_t seq)
+  * to the next such place. */
+ struct radv_ps5_unit {
+    unsigned first_piece;
++   /* The stream (of the streams and postambles) it is from. */
++   unsigned stream;
+    uint32_t words;
++   /* Why splits in it were put off (enum radv_split_put_off). */
++   uint32_t put_off;
+    /* The unit starts an AGC submission after the first. */
+    bool starts_part;
+ };
+@@ -495,6 +527,7 @@ radv_ps5_stream_pieces(const struct radv_ps5_cs *cs, struct util_dynarray *piece
+                                    .cdw = cs->base.cdw,
+                                    .max_dw = cs->base.max_dw,
+                                    .starts_submission = cs->buf_starts_submission,
++                                   .put_off = cs->put_off,
+                                 }));
+ }
+ 
+@@ -522,6 +555,29 @@ radv_ps5_copy_streams(uint32_t *at, struct ac_cmdbuf **streams, unsigned count)
+    return at;
+ }
+ 
++/* Why a unit of that many words was not split, in words. */
++static const char *
++radv_ps5_put_off_names(uint32_t put_off, uint32_t words, char *buf, size_t size)
++{
++   static const char *const names[] = {"streamout",       "streamout_mask", "conditional_rendering", "occlusion_query",
++                                       "pipeline_query",  "prims_query",    "inherited_rendering"};
++   if (!put_off)
++      return words > RADV_PS5_SPLIT_DUE_DW ? "no_draw_or_dispatch" : "none";
++   size_t used = 0;
++   buf[0] = 0;
++   for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
++      if (put_off & (1u << i) && used < size)
++         used += snprintf(buf + used, size - used, "%s%s", used ? "+" : "", names[i]);
++   }
++   return buf;
++}
++
++/* A submission that took this long, anywhere but in waiting for its waits to
++ * be submitted, gets a line of its own, up to a number of lines. */
++#define RADV_PS5_SLOW_SUBMIT_NS (INT64_C(50) * 1000000)
++#define RADV_PS5_SLOW_SUBMIT_LINES 5000
++#define RADV_PS5_STATS_NS (INT64_C(60) * 1000000000)
++
+ static VkResult
+ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_submit_info *submit, uint32_t wait_count,
+                    const struct vk_sync_wait *waits, uint32_t signal_count, const struct vk_sync_signal *signals)
+@@ -538,11 +594,14 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+ 
+    /* Waits need only their signals submitted: this queue runs in order. */
+    uint64_t depends = 0;
++   const int64_t entered_at = os_time_get_nano();
+    VkResult result = radv_ps5_sync_wait_submitted(wait_count, waits, &depends);
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   const int64_t lock_at = os_time_get_nano();
+    simple_mtx_lock(&queue->submit_lock);
++   const int64_t locked_at = os_time_get_nano();
+    /* AGC owns the tessellation factor ring's registers: the ring is handed to
+     * it, after the GPU has finished with the one it held. */
+    if (ctx->tess_factor_ring_va && (ctx->tess_factor_ring_va != queue->tess_factor_ring_va ||
+@@ -591,8 +650,10 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+       for (unsigned p = first; p < end; p++) {
+          struct radv_ps5_cs_chunk *const piece = util_dynarray_element(&pieces, struct radv_ps5_cs_chunk, p);
+          if (p == first || piece->starts_submission)
+-            util_dynarray_append(&units, ((struct radv_ps5_unit){.first_piece = p}));
+-         util_dynarray_last_ptr(&units, struct radv_ps5_unit)->words += piece->cdw;
++            util_dynarray_append(&units, ((struct radv_ps5_unit){.first_piece = p, .stream = i}));
++         struct radv_ps5_unit *const unit = util_dynarray_last_ptr(&units, struct radv_ps5_unit);
++         unit->words += piece->cdw;
++         unit->put_off |= piece->put_off;
+       }
+    }
+ 
+@@ -601,11 +662,14 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+    const uint32_t room = RADV_PS5_SUBMIT_MAX_DW - RADV_PS5_COMPLETION_WORDS;
+    uint32_t count = preamble_words + RADV_PS5_COMPLETION_WORDS;
+    uint32_t fill = preamble_words;
+-   bool too_large = false;
++   unsigned over_due = 0;
++   struct radv_ps5_unit largest = {0};
+    for (unsigned u = 0; u < unit_count; u++) {
+       struct radv_ps5_unit *const unit = util_dynarray_element(&units, struct radv_ps5_unit, u);
+-      if (preamble_words + unit->words > room)
+-         too_large = true;
++      if (unit->words > largest.words)
++         largest = *unit;
++      if (unit->words > RADV_PS5_SPLIT_DUE_DW)
++         over_due++;
+       if (fill > preamble_words && fill + unit->words > room) {
+          unit->starts_part = true;
+          count += preamble_words;
+@@ -615,14 +679,24 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+       count += unit->words;
+    }
+ 
++   const bool too_large = preamble_words + largest.words > room;
++   char why[128];
+    const uint64_t seq = queue->submitted_seq + 1;
+-   uint32_t *const words = too_large ? NULL : radv_ps5_queue_claim(queue, count, seq);
++   const int64_t claim_at = os_time_get_nano();
++   struct radv_ps5_claim_times claim = {0};
++   uint32_t *const words = too_large ? NULL : radv_ps5_queue_claim(queue, count, seq, &claim);
++   const int64_t claimed_at = os_time_get_nano();
+    if (!words) {
+       simple_mtx_unlock(&queue->submit_lock);
+       util_dynarray_fini(&pieces);
+       util_dynarray_fini(&units);
+       if (too_large)
+-         fprintf(stderr, "radv/ps5: a submission holds more words between two splits than one AGC submission can\n");
++         fprintf(stderr,
++                 "radv/ps5: a submission holds more words between two splits than one AGC submission can: seq=%" PRIu64
++                 " queue=%d stream=%u/%u words=%u after_due=%u limit=%u preamble=%u total=%u put_off=%s\n",
++                 seq, submit->queue_index, largest.stream, submit->cs_count + submit->postamble_count, largest.words,
++                 largest.words > RADV_PS5_SPLIT_DUE_DW ? largest.words - RADV_PS5_SPLIT_DUE_DW : 0, room,
++                 preamble_words, count, radv_ps5_put_off_names(largest.put_off, largest.words, why, sizeof(why)));
+       return VK_ERROR_DEVICE_LOST;
+    }
+ 
+@@ -651,6 +725,7 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+    util_dynarray_fini(&units);
+ 
+    p_atomic_set(&queue->submitted_seq, seq);
++   const int64_t copied_at = os_time_get_nano();
+    int submitted = 0;
+    const unsigned parts = util_dynarray_num_elements(&starts, uint32_t);
+    for (unsigned i = 0; i < parts && submitted == 0; i++) {
+@@ -659,7 +734,49 @@ radv_ps5_cs_submit(struct radeon_winsys_ctx *rctx, const struct radv_winsys_subm
+       submitted = radv_ps5_submit(words + start, end - start, queue->marker, (uint32_t)seq);
+    }
+    util_dynarray_fini(&starts);
++
++   /* Counted under the lock, printed after it. */
++   const int64_t done_at = os_time_get_nano();
++   struct radv_ps5_submit_stats *const stats = &queue->stats;
++   if (!stats->since_ns)
++      stats->since_ns = done_at;
++   stats->submissions++;
++   stats->parts += parts;
++   stats->over_due += over_due;
++   stats->words = MAX2(stats->words, count);
++   if (largest.words > stats->unit_words) {
++      stats->unit_words = largest.words;
++      stats->unit_put_off = largest.put_off;
++      stats->unit_seq = seq;
++   }
++   const bool slow = done_at - lock_at > RADV_PS5_SLOW_SUBMIT_NS && stats->slow < RADV_PS5_SLOW_SUBMIT_LINES;
++   if (slow)
++      stats->slow++;
++   const struct radv_ps5_submit_stats told = *stats;
++   const bool tell = done_at - stats->since_ns >= RADV_PS5_STATS_NS;
++   if (tell)
++      *stats = (struct radv_ps5_submit_stats){.since_ns = done_at, .slow = stats->slow};
++   const uint64_t completed = p_atomic_read(&queue->completed_seq);
+    simple_mtx_unlock(&queue->submit_lock);
++
++   if (slow) {
++      fprintf(stderr,
++              "radv/ps5: slow_submit seq=%" PRIu64 " queue=%d words=%u parts=%u ms: sync=%.1f lock=%.1f prepare=%.1f "
++              "record=%.1f ring=%.1f memory=%.1f copy=%.1f agc=%.1f waited_for=%" PRIu64 " completed=%" PRIu64 "%s\n",
++              seq, submit->queue_index, count, parts, (lock_at - entered_at) / 1e6, (locked_at - lock_at) / 1e6,
++              (claim_at - locked_at) / 1e6, claim.record_ns / 1e6, claim.ring_ns / 1e6, claim.memory_ns / 1e6,
++              (copied_at - claimed_at) / 1e6, (done_at - copied_at) / 1e6, claim.waited_for, completed,
++              told.slow == RADV_PS5_SLOW_SUBMIT_LINES ? " (the last such line)" : "");
++   }
++   if (tell) {
++      fprintf(stderr,
++              "radv/ps5: submit_words s=%.0f submissions=%u parts=%u most_unit=%u (%.0f%% of %u, seq=%" PRIu64
++              " put_off=%s) over_due=%u most_total=%u slow=%u\n",
++              (done_at - told.since_ns) / 1e9, told.submissions, told.parts, told.unit_words,
++              100.0 * told.unit_words / room, room, told.unit_seq,
++              radv_ps5_put_off_names(told.unit_put_off, told.unit_words, why, sizeof(why)), told.over_due, told.words,
++              told.slow);
++   }
+    if (submitted != 0) {
+       fprintf(stderr, "radv/ps5: sceAgcDriverSubmitDcb failed: 0x%08x\n", (unsigned)submitted);
+       return VK_ERROR_DEVICE_LOST;
+@@ -692,4 +809,5 @@ radv_ps5_cs_init_functions(struct radv_ps5_winsys *ws)
+    ws->base.cs_pad = radv_ps5_cs_pad;
+    ws->base.cs_split_due = radv_ps5_cs_split_due;
+    ws->base.cs_split = radv_ps5_cs_split;
++   ws->base.cs_split_put_off = radv_ps5_cs_split_put_off;
+ }
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+index 8489a27..dfe8439 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+@@ -37,6 +37,18 @@ struct radv_ps5_in_flight {
+    struct radv_ps5_memory dedicated;
+ };
+ 
++/* What the submissions since the last line about them held, for the log
++ * (submit_lock). */
++struct radv_ps5_submit_stats {
++   int64_t since_ns;
++   uint32_t submissions, parts, over_due;
++   /* The most words between two splits, of which submission, and why its
++    * splits were put off; the most words of a submission. */
++   uint32_t unit_words, unit_put_off, words;
++   uint64_t unit_seq;
++   uint32_t slow;
++};
++
+ /* The GPU queue, shared by every winsys in the process: each VkDevice gets a
+  * winsys of its own, but they all submit to the one queue, so the sequence
+  * numbers, the marker and the ring are the process's. */
+@@ -63,6 +75,8 @@ struct radv_ps5_queue {
+    uint32_t tess_factor_ring_size;
+    bool hs_offchip_param_set;
+ 
++   struct radv_ps5_submit_stats stats;
++
+    /* Waiters for a sync object to be submitted for signalling. */
+    mtx_t sync_lock;
+    cnd_t sync_cond;
+@@ -124,6 +138,8 @@ struct radv_ps5_cs_chunk {
+    /* The chunk starts at a split (cs_split): an AGC submission may begin with
+     * it, after the preamble. */
+    bool starts_submission;
++   /* Why splits that were due in it were put off (enum radv_split_put_off). */
++   uint32_t put_off;
+ };
+ 
+ struct radv_ps5_cs {
+@@ -139,6 +155,8 @@ struct radv_ps5_cs {
+     * split (or the start) is. */
+    bool buf_starts_submission;
+    uint32_t split_at;
++   /* Of the current chunk (struct radv_ps5_cs_chunk). */
++   uint32_t put_off;
+ };
+ 
+ static inline struct radv_ps5_cs *
