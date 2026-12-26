@@ -1,0 +1,58 @@
+name: ACO arrays
+on:
+  push:
+    branches: [aco-postra-rows]
+permissions:
+  contents: read
+concurrency:
+  group: aco-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: with assertions, ndebug: "false" }
+          - { name: as on the console, ndebug: "true" }
+    name: same code (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      MESA: https://github.com/mpereiraesaa/PS5_Mesa.git
+      MESA_REV: 01d70579b8d410d6a482e36c6f184798ae4c83ad
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy ninja-build glslang-tools bison flex libelf-dev zlib1g-dev pkg-config ccache \
+            llvm-18-dev clang-18 libclang-18-dev libclang-cpp18-dev libclc-18 libclc-18-dev libllvmspirvlib-18-dev spirv-tools
+          pip install --break-system-packages --quiet 'meson>=1.4' mako pyyaml packaging
+      - run: |
+          git init -q mesa && cd mesa
+          git fetch -q --depth 1 "$MESA" "$MESA_REV" && git checkout -q FETCH_HEAD
+          python3 ../tools/aco-rows/device.py .
+      - name: Configure
+        run: |
+          export PATH=$PATH:/usr/lib/llvm-18/bin
+          meson setup build mesa -Dbuildtype=debugoptimized -Db_ndebug=${{ matrix.ndebug }} -Doptimization=1 -Ddebug=false \
+            -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms= -Dradv-build-id=0123456789abcdef0123456789abcdef01234567 \
+            -Dllvm=enabled -Dbuild-aco-tests=true -Dtools=drm-shim -Dvideo-codecs= -Dvulkan-layers= \
+            -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
+            -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
+            -Dbuild-tests=false --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
+      - name: Build and compare
+        run: bash tools/aco-rows/run.sh mesa build out
+      - name: Mesa's own tests of the compiler, with the patch
+        if: matrix.ndebug == 'false' && !cancelled()
+        run: ninja -C build src/amd/compiler/tests/aco_tests | tail -2 && meson test -C build --no-rebuild aco_tests --print-errorlogs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.ndebug }}
+          path: |
+            out/*.log
+            out/out/*/*.txt
+            out/out/*/*.err
+            out/out/*/*.failed
+          if-no-files-found: ignore

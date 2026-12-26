@@ -1,0 +1,202 @@
+From 6d1e42ff40eee4857b16a068d1bafaefc1f92cdf Mon Sep 17 00:00:00 2001
+From: Grzegorz <trinityxsx@example.invalid>
+Date: Sat, 26 Dec 2026 12:04:39 +0100
+Subject: [PATCH] aco/optimizer_postRA: keep register arrays only while they
+ are read
+
+The pass had an array of 4 KiB for each block, all in one allocation. For
+shaders with thousands of blocks that is several MiB in one piece, often the
+largest allocation of the compile. It fails first when memory is short.
+
+A block's array is only read by the blocks that have it as a predecessor, and
+loop headers read none. So find the last reader of each array before the pass,
+and use the array again after it. The arrays are allocated one by one.
+
+The code that the pass makes does not change.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/amd/compiler/aco_optimizer_postRA.cpp | 91 +++++++++++++++++------
+ 1 file changed, 69 insertions(+), 22 deletions(-)
+
+diff --git a/src/amd/compiler/aco_optimizer_postRA.cpp b/src/amd/compiler/aco_optimizer_postRA.cpp
+index b2cb638..cfb3a62 100644
+--- a/src/amd/compiler/aco_optimizer_postRA.cpp
++++ b/src/amd/compiler/aco_optimizer_postRA.cpp
+@@ -47,12 +47,54 @@ struct pr_opt_ctx {
+    Block* current_block;
+    uint32_t current_instr_idx;
+    std::vector<uint16_t> uses;
+-   std::unique_ptr<Idx_array[]> instr_idx_by_regs;
++
++   /* The last writers of all registers, for each block that is still needed: the current one, and
++    * those that a later block takes over. An array has 4 KiB, so one for each block at once would
++    * be the largest allocation of many compiles, several MiB in one piece.
++    */
++   std::vector<std::unique_ptr<Idx_array>> instr_idx_by_regs;
++   std::vector<std::unique_ptr<Idx_array>> free_arrays;
++   /* The last block that reads the array of a block, or the block itself. */
++   std::vector<uint32_t> last_reader;
+ 
+    pr_opt_ctx(Program* p)
+        : program(p), current_block(nullptr), current_instr_idx(0), uses(dead_code_analysis(p)),
+-         instr_idx_by_regs(std::unique_ptr<Idx_array[]>{new Idx_array[p->blocks.size()]})
+-   {}
++         instr_idx_by_regs(p->blocks.size()), last_reader(p->blocks.size())
++   {
++      for (const Block& block : p->blocks) {
++         last_reader[block.index] = std::max(last_reader[block.index], block.index);
++
++         /* Loop headers don't read their predecessors, see reset_block(). */
++         if (block.kind & block_kind_loop_header)
++            continue;
++         for (uint32_t pred : block.linear_preds)
++            last_reader[pred] = std::max(last_reader[pred], block.index);
++         for (uint32_t pred : block.logical_preds)
++            last_reader[pred] = std::max(last_reader[pred], block.index);
++      }
++   }
++
++   Idx_array& regs(unsigned block_index)
++   {
++      assert(instr_idx_by_regs[block_index]);
++      return *instr_idx_by_regs[block_index];
++   }
++
++   void release_regs(unsigned block_index)
++   {
++      if (instr_idx_by_regs[block_index] && last_reader[block_index] <= current_block->index)
++         free_arrays.emplace_back(std::move(instr_idx_by_regs[block_index]));
++   }
++
++   /* Call this after the last instruction of the current block. */
++   void finish_block()
++   {
++      for (uint32_t pred : current_block->linear_preds)
++         release_regs(pred);
++      for (uint32_t pred : current_block->logical_preds)
++         release_regs(pred);
++      release_regs(current_block->index);
++   }
+ 
+    ALWAYS_INLINE void reset_block_regs(const Block::edge_vec& preds, const unsigned block_index,
+                                        const unsigned min_reg, const unsigned num_regs)
+@@ -61,19 +103,18 @@ struct pr_opt_ctx {
+       const unsigned first_pred = preds[0];
+ 
+       /* Copy information from the first predecessor. */
+-      memcpy(&instr_idx_by_regs[block_index][min_reg], &instr_idx_by_regs[first_pred][min_reg],
+-             num_regs * sizeof(Idx));
++      memcpy(&regs(block_index)[min_reg], &regs(first_pred)[min_reg], num_regs * sizeof(Idx));
+ 
+       /* Mark overwritten if it doesn't match with other predecessors. */
+       const unsigned until_reg = min_reg + num_regs;
+       for (unsigned i = 1; i < num_preds; ++i) {
+          unsigned pred = preds[i];
+          for (unsigned reg = min_reg; reg < until_reg; ++reg) {
+-            Idx& idx = instr_idx_by_regs[block_index][reg];
++            Idx& idx = regs(block_index)[reg];
+             if (idx == overwritten_untrackable)
+                continue;
+ 
+-            if (idx != instr_idx_by_regs[pred][reg])
++            if (idx != regs(pred)[reg])
+                idx = overwritten_untrackable;
+          }
+       }
+@@ -84,17 +125,22 @@ struct pr_opt_ctx {
+       current_block = block;
+       current_instr_idx = 0;
+ 
++      if (free_arrays.empty()) {
++         instr_idx_by_regs[block->index].reset(new Idx_array);
++      } else {
++         instr_idx_by_regs[block->index] = std::move(free_arrays.back());
++         free_arrays.pop_back();
++      }
++
+       if (block->linear_preds.empty()) {
+-         std::fill(instr_idx_by_regs[block->index].begin(), instr_idx_by_regs[block->index].end(),
+-                   not_written_yet);
++         std::fill(regs(block->index).begin(), regs(block->index).end(), not_written_yet);
+       } else if (block->kind & block_kind_loop_header) {
+          /* Instructions inside the loop may overwrite registers of temporaries that are
+           * not live inside the loop, but we can't detect that because we haven't processed
+           * the blocks in the loop yet. As a workaround, mark all registers as untrackable.
+           * TODO: Consider improving this in the future.
+           */
+-         std::fill(instr_idx_by_regs[block->index].begin(), instr_idx_by_regs[block->index].end(),
+-                   overwritten_untrackable);
++         std::fill(regs(block->index).begin(), regs(block->index).end(), overwritten_untrackable);
+       } else {
+          reset_block_regs(block->linear_preds, block->index, 0, max_sgpr_cnt);
+          reset_block_regs(block->linear_preds, block->index, 251, 3);
+@@ -133,16 +179,16 @@ save_reg_writes(pr_opt_ctx& ctx, aco_ptr<Instruction>& instr)
+ 
+       assert((r + dw_size) <= max_reg_cnt);
+       assert(def.size() == dw_size || def.regClass().is_subdword());
+-      std::fill(ctx.instr_idx_by_regs[ctx.current_block->index].begin() + r,
+-                ctx.instr_idx_by_regs[ctx.current_block->index].begin() + r + dw_size, idx);
++      std::fill(ctx.regs(ctx.current_block->index).begin() + r,
++                ctx.regs(ctx.current_block->index).begin() + r + dw_size, idx);
+    }
+    if (instr->isPseudo() && instr->pseudo().needs_scratch_reg) {
+-      ctx.instr_idx_by_regs[ctx.current_block->index][instr->pseudo().scratch_sgpr] =
++      ctx.regs(ctx.current_block->index)[instr->pseudo().scratch_sgpr] =
+          overwritten_unknown_instr;
+    }
+    if (instr->isCall()) {
+-      std::fill(ctx.instr_idx_by_regs[ctx.current_block->index].begin(),
+-                ctx.instr_idx_by_regs[ctx.current_block->index].end(), overwritten_unknown_instr);
++      std::fill(ctx.regs(ctx.current_block->index).begin(),
++                ctx.regs(ctx.current_block->index).end(), overwritten_unknown_instr);
+    }
+ }
+ 
+@@ -151,12 +197,12 @@ last_writer_idx(pr_opt_ctx& ctx, PhysReg physReg, RegClass rc)
+ {
+    /* Verify that all of the operand's registers are written by the same instruction. */
+    assert(physReg.reg() < max_reg_cnt);
+-   Idx instr_idx = ctx.instr_idx_by_regs[ctx.current_block->index][physReg.reg()];
++   Idx instr_idx = ctx.regs(ctx.current_block->index)[physReg.reg()];
+    unsigned dw_size = DIV_ROUND_UP(rc.bytes(), 4u);
+    unsigned r = physReg.reg();
+    bool all_same =
+-      std::all_of(ctx.instr_idx_by_regs[ctx.current_block->index].begin() + r,
+-                  ctx.instr_idx_by_regs[ctx.current_block->index].begin() + r + dw_size,
++      std::all_of(ctx.regs(ctx.current_block->index).begin() + r,
++                  ctx.regs(ctx.current_block->index).begin() + r + dw_size,
+                   [instr_idx](Idx i) { return i == instr_idx; });
+ 
+    return all_same ? instr_idx : overwritten_untrackable;
+@@ -194,7 +240,7 @@ is_overwritten_since(pr_opt_ctx& ctx, PhysReg reg, RegClass rc, const Idx& since
+    unsigned current_block_idx = ctx.current_block->index;
+ 
+    for (unsigned r = begin_reg; r < end_reg; ++r) {
+-      Idx& i = ctx.instr_idx_by_regs[current_block_idx][r];
++      Idx& i = ctx.regs(current_block_idx)[r];
+       if (i == overwritten_untrackable && current_block_idx > since_idx.block)
+          return true;
+       else if (i == overwritten_untrackable || i == not_written_yet)
+@@ -1161,8 +1207,8 @@ try_optimize_branching_sequence(pr_opt_ctx& ctx, aco_ptr<Instruction>& exec_copy
+       exec_val->definitions[0] = Definition(exec, ctx.program->lane_mask);
+    }
+    for (unsigned i = 0; i < ctx.program->lane_mask.size(); i++)
+-      ctx.instr_idx_by_regs[ctx.current_block->index][exec + i] =
+-         ctx.instr_idx_by_regs[ctx.current_block->index][exec_copy_op.physReg() + i];
++      ctx.regs(ctx.current_block->index)[exec + i] =
++         ctx.regs(ctx.current_block->index)[exec_copy_op.physReg() + i];
+ 
+    /* If there are other instructions (besides p_logical_end) between
+     * writing the value and copying it to exec, reassign uses
+@@ -1292,6 +1338,7 @@ optimize_postRA(Program* program)
+       }
+ 
+       try_skip_const_branch(ctx, block.instructions.back());
++      ctx.finish_block();
+    }
+ 
+    /* Cleanup pass
+-- 
+2.53.0
+
