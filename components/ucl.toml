@@ -18,6 +18,7 @@ licence = "GPL-3.0-or-later"
 app = "TrinityXSX"
 file = "/data/homebrew/PPSA83601/prefix/drive_c/UCL/ucl-library.exe"
 bench = "/data/homebrew/PPSA83601/bench"
+title = "/data/homebrew/PPSA83601/games/trinityps5-sample" # made for the test, removed by restore
 identity = "TrinityXSX.AetherDrift"
 seconds = 60
 warmup = 15

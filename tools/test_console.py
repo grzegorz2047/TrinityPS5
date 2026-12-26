@@ -9,9 +9,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import console
 import trinity
 
-INFO = {"file": "/app/guest.exe", "bench": "/app/bench", "identity": "Some.Title", "seconds": 60, "warmup": 5,
+INFO = {"file": "/app/guest.exe", "bench": "/app/bench", "title": "/app/games/sample",
+        "identity": "Some.Title", "seconds": 60, "warmup": 5,
         "env": {"DEMO": "1"}, "app": "the app"}
 OWN, OURS = b"the console's own", b"our build"
+TITLE = {"a.exe": b"MZ", "b.config": b"<Game/>"}
 QUEUE = "/app/bench/request.toml"
 
 
@@ -50,6 +52,14 @@ class FakeConsole:
 
     def folder(self, path):
         self.change()
+        if path == INFO["title"]:
+            self.files[path] = None
+
+    def remove_folder(self, path):
+        self.change()
+        if any(f.startswith(path + "/") for f in self.files):
+            raise OSError("not empty")
+        del self.files[path]
 
 
 class Swap(unittest.TestCase):
@@ -60,7 +70,7 @@ class Swap(unittest.TestCase):
         self.folder = pathlib.Path(temp.name) / "c"
 
     def put(self):
-        return console.put(self.there, INFO, OURS, self.folder)
+        return console.put(self.there, INFO, OURS, TITLE, self.folder)
 
     def restore(self):
         console.restore(self.there, INFO, self.folder)
@@ -68,6 +78,7 @@ class Swap(unittest.TestCase):
     def test_a_whole_test_leaves_the_console_as_it_was(self):
         run = self.put()
         self.assertEqual(self.there.files[INFO["file"]], OURS)
+        self.assertEqual(self.there.files["/app/games/sample/a.exe"], b"MZ")
         self.assertIn(f'run = "{run}"', self.there.files[QUEUE].decode())
         self.assertIsNone(console.result(self.there, INFO, self.folder))
         del self.there.files[QUEUE]  # the app took it
@@ -89,7 +100,12 @@ class Swap(unittest.TestCase):
                 self.assertEqual(self.there.files, {INFO["file"]: OWN})
 
     def test_a_restore_that_was_cut_off_can_be_repeated(self):
-        for step in range(1, 5):
+        self.put()
+        put = self.there.changes
+        self.restore()
+        steps = self.there.changes - put
+        self.assertGreater(steps, 4)
+        for step in range(1, steps + 1):
             with self.subTest(step=step):
                 self.setUp()
                 self.put()
@@ -103,6 +119,10 @@ class Swap(unittest.TestCase):
         self.assertRaises(trinity.Problem, self.put)
         self.assertEqual(self.there.changes, 0)
         del self.there.files[QUEUE]
+        self.there.files[INFO["title"]] = None
+        self.assertRaises(trinity.Problem, self.put)
+        self.assertEqual(self.there.changes, 0)
+        del self.there.files[INFO["title"]]
         self.put()
         self.assertRaises(trinity.Problem, self.put)
         self.there.files[QUEUE] = b'run = "other"'

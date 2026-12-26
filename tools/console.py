@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Try a component on the console through the TrinityXSX app that is installed there, over FTP only.
 
-    console.py put <component>       swaps the build in and queues the sample title; then open the app by hand
+    console.py put <component>       swaps the build in, uploads and queues the sample title; then open the app
+                                     by hand
     console.py result <component>    fetches the result
     console.py restore <component>   puts the console's own build back; close the app first
 
@@ -14,6 +15,7 @@ import ftplib
 import hashlib
 import io
 import json
+import pathlib
 import re
 import sys
 import time
@@ -61,6 +63,9 @@ class Console:
         except ftplib.error_perm:
             pass  # there already
 
+    def remove_folder(self, path):
+        self.ftp.sendcmd("RMD " + path)  # refuses a folder that still holds something
+
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -72,11 +77,14 @@ def queue_text(run, info):
             f'identity = "{info["identity"]}"\n' + (f"env = {{ {env} }}\n" if env else ""))
 
 
-def put(console, info, build, folder, now=None):
+def put(console, info, build, title, folder, now=None):
+    """`title`: the sample's files, name -> bytes."""
     state_file, target = folder / "state.json", info["file"]
     queue = info["bench"] + "/request.toml"
     if state_file.exists() or console.exists(target + KEPT):
         raise trinity.Problem("an earlier test was not undone: run restore first")
+    if console.exists(info["title"]):
+        raise trinity.Problem("the console has a folder with the sample's name that is not ours")
     if console.exists(queue):
         raise trinity.Problem("the console has a benchmark queue that is not ours")
     own = console.read(target)
@@ -87,7 +95,10 @@ def put(console, info, build, folder, now=None):
     if sha((folder / "own-build.bin").read_bytes()) != sha(own):
         raise trinity.Problem("the copy of the console's build is damaged")
     run = time.strftime("%Y%m%d-%H%M%S", now or time.gmtime())
-    state_file.write_text(json.dumps({"own": sha(own), "ours": sha(build), "run": run}))
+    state_file.write_text(json.dumps({"own": sha(own), "ours": sha(build), "run": run, "title": sorted(title)}))
+    console.folder(info["title"])
+    for name, data in title.items():
+        console.write(f"{info['title']}/{name}", data)
     console.write(target + NEW, build)
     console.rename(target, target + KEPT)
     console.rename(target + NEW, target)
@@ -132,6 +143,11 @@ def restore(console, info, folder):
         raise trinity.Problem("the console's own build is NOT back; a copy is in out/console")
     if console.exists(target + NEW):
         console.delete(target + NEW)
+    if console.exists(info["title"]):
+        for name in state["title"]:
+            if console.exists(f"{info['title']}/{name}"):
+                console.delete(f"{info['title']}/{name}")
+        console.remove_folder(info["title"])
     (folder / "state.json").unlink()
 
 
@@ -147,10 +163,16 @@ def main():
         if not info or not address.get("host"):
             raise trinity.Problem("no [component.console] in the manifest or no [console] host in local.toml")
         folder = trinity.ROOT / "out" / "console" / args.component
-        build = trinity.verify(component, local).read_bytes() if args.what == "put" else None
+        build, title = None, {}
+        if args.what == "put":
+            build = trinity.verify(component, local).read_bytes()
+            given = local.get("titles", {}).get("sample")
+            title = {f.name: f.read_bytes() for f in sorted(pathlib.Path(given).iterdir()) if f.is_file()} if given else {}
+            if not title:
+                raise trinity.Problem("no files for [titles] sample in local.toml")
         console = Console(address["host"], address.get("port", 2121))
         if args.what == "put":
-            print(f"queued as {put(console, info, build, folder)}: open {info['app']} on the console now")
+            print(f"queued as {put(console, info, build, title, folder)}: open {info['app']} on the console now")
         elif args.what == "restore":
             restore(console, info, folder)
             print("the console's own build is back and checked")
