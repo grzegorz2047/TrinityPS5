@@ -7,15 +7,21 @@ cd "$(dirname "$0")"
 out=$(mktemp -d /tmp/threads-test.XXXXXX)
 flags="-std=gnu11 -O2 -Wall -Wextra -Werror -pthread"
 cc $flags -o "$out/threads" threads.c
-# as a kernel would answer that has 8 bytes more in its records, at one of these places
-for gap in 72 394 472 604 896 928 1088; do cc $flags -DTEST_GAP_AT=$gap -o "$out/threads-$gap" threads.c; done
-# as a kernel would answer that does not know every question: only these kinds (0 all, 8 processes, 17 and 24 threads)
-knows() { name=$1; set=0; shift; for kind; do set=$((set | 1 << kind)); done; cc $flags -DTEST_KNOWS=$set -o "$out/$name" threads.c; }
-knows threads-all 0 8
-knows threads-inc 8 24
-knows threads-one 8 17
-knows threads-none 1 8
-cc $flags -DTEST_KNOWS=257 -DTEST_GAP_AT=472 -o "$out/threads-all-472" threads.c
+# as other kernels might answer:
+build() { name=$1; shift; cc $flags "$@" -o "$out/$name" threads.c; }
+for gap in 72 394 472 604 896 928 1088; do build threads-$gap -DTEST_GAP_AT=$gap; done # 8 bytes more, at this place
+# only these questions are known: 1 all, 256 processes, 1 << 17 threads by pid, 21 by uid, 24 all with threads
+build threads-all -DTEST_KNOWS=257 -DTEST_GAP_AT=1088
+build threads-inc "-DTEST_KNOWS=(256|1<<24)"
+build threads-pid "-DTEST_KNOWS=(256|1<<17)" -DTEST_GAP_AT=472
+build threads-uid "-DTEST_KNOWS=(256|1<<21)"
+build threads-first -DTEST_KNOWS=256
+build threads-noread -DTEST_NO_READ=0   # gives the size, not the records
+build threads-own '-DTEST_EDIT="o"'     # "all" gives this program's threads only
+build threads-procs '-DTEST_EDIT="p"'   # "all" gives one record for each process
+build threads-hidden '-DTEST_EDIT="c"'  # no channels
+build threads-names '-DTEST_EDIT="n"'   # no names of threads
+build threads-tids '-DTEST_EDIT="t"'    # other numbers of threads than a program is told
 cc $flags -o "$out/tpwaiters" waiters.c
 "$out/tpwaiters" "$out/locked" > "$out/ready" &
 trap 'pkill -9 tpwaiters || true' EXIT
@@ -30,67 +36,89 @@ expect() { # start of the line, name of the thread, pattern
 }
 channel() { grep -E "^$1.* name=$2\$" "$out/parent" | head -1 | grep -oE 'channel=[^ ]+' || true; }
 none='lock="" .*switched=0 channel=0x[0-9a-f]{8,} thread=0xf[0-9a-f]{15} '
-check() { # program, what it must say about the layout
+run() { # program, the code it should end with; then what is said about the parent is in one file, its children match too
   echo "=== $1"
-  "$out/$1" tpwaiters > "$out/report"
+  code=0; "$out/$1" tpwaiters > "$out/report" || code=$?
   cat "$out/report"
-  # only what was said about the parent; its children match the name as well
-  awk -v start="== pid=$pid " '/^== /{on = index($0, start) == 1} on' "$out/report" > "$out/parent"
+  [ $code = "$2" ] || say "$1 ended with $code, not $2"
+  awk -v a="-- pid=$pid: " -v b=" of pid=$pid, no-signal" '
+    /^(--|asking|process |threads:)/{on = (index($0, a) == 1 && /ran=/) || (index($0, "-- other") == 1 && index($0, b))}
+    on' "$out/report" > "$out/parent"
+}
+has() { grep -qE "$1" "$out/report" || say "it should say: $1"; }
+hasnt() { if grep -qE "$1" "$out/report"; then say "it should not say: $1"; fi; }
+first() { has "^== pid=$pid comm=tpwaiters state=sleep .* first thread:\$"; has '^tid=\? state=sleep\(signal\?\) wait="nanslp" lock="" for=[1-9][0-9]*s on=\? '; }
+check() { # program, what it must say about the layout, code
+  run "$1" "${3:-0}"
+  first
   expect tid=[0-9] w-sleep "state=sleep wait=\"nanslp\" $none"
-  expect tid=[0-9] w-sleep 'for=[1-9][0-9]?s on=[-?] .* ran=0us '
+  expect tid=[0-9] w-sleep 'for=[1-9][0-9]*s on=[-?] .* ran=0us '
   expect tid=[0-9] w-read-1 "state=sleep wait=\"piperd\" $none"
-  expect tid=[0-9] w-read-1 'for=[1-9][0-9]?s on=[-?] '
+  expect tid=[0-9] w-read-1 'for=[1-9][0-9]*s on=[-?] '
   expect tid=[0-9] w-mutex "state=sleep wait=\"(uwait|umtx)[a-z]*\" $none"
   expect tid=[0-9] w-spin 'state=run wait="" lock="" for=\? on=[0-9?-]+ .* ran=[1-9][0-9]{4,}us switched=[0-9]+ '
   expect tid=[0-9] w-fork 'state=sleep\(no-signal\) wait="ppwait" .* for=[0-9]+s .* flags=0x[0-9a-f]*[4-7c-f] '
-  expect 'SAME WAIT pid=' o-read 'state=sleep wait="piperd" '
-  expect 'other pid=' o-lockf 'wait="lockf" '
+  if [ "${4:-all}" = all ]; then
+    expect 'SAME WAIT pid=' o-read 'state=sleep wait="piperd" '
+    expect 'other pid=' o-lockf 'wait="lockf" '
+  else
+    has '^-- of other processes only the first threads are known$'
+    has '^process pid=[0-9]+ comm=tpwaiters first: .* name=o-lockf$'
+  fi
   [ "$(channel tid= w-read-1)" = "$(channel tid= w-read-2)" ] || say "the readers of one pipe are on two channels"
-  grep -qE '^SAME WAIT .*wait="nanslp"' "$out/parent" && say "a sleep by the clock counts as the same wait"
-  grep -qE "^== pid=$pid comm=tpwaiters threads=7 " "$out/report" || say "not seven threads"
-  grep -qE '^threads: done$' "$out/report" || say "no end"
-  grep '^  failed' "$out/report" && say "a question to the kernel failed"
+  if grep -qE '^SAME WAIT .*wait="nanslp"' "$out/parent"; then say "a sleep by the clock counts as the same wait"; fi
+  has "^-- pid=$pid: 7 threads"
+  has '^threads: done$'
   grep -qF "$2 (-1" "$out/report" || say "the layout should be $2"
-  return 0
 }
+same="0 more than FreeBSD's; moved by: cpu 0, tid 0, switches 0, thread 0, flags 0"
 wide="8 more than FreeBSD's; moved by:"
-check threads "0 more than FreeBSD's; moved by: cpu 0, tid 0, switches 0, thread 0, flags 0"
+check threads "$same"
+hasnt '^  no (size|records|question|memory)'
 check threads-472 "$wide cpu -1, tid 8, switches 8, thread 8, flags 8"
 check threads-604 "$wide cpu 0, tid 0, switches 8, thread 8, flags 8"
 check threads-896 "$wide cpu 0, tid 0, switches 0, thread 8, flags 8"
 check threads-928 "$wide cpu 0, tid 0, switches 0, thread 0, flags 8"
 check threads-1088 "$wide cpu 0, tid 0, switches 0, thread 0, flags 0"
-same="0 more than FreeBSD's; moved by: cpu 0, tid 0, switches 0, thread 0, flags 0"
-check threads-all "$same"
-grep -q 'one process: kind -1; of all: kind 0 ' "$out/report" || say "it should pick from kind 0"
+check threads-all "$wide cpu 0, tid 0, switches 0, thread 0, flags 0"
+has 'asked for with kind 0$'
 check threads-inc "$same"
-grep -q 'one process: kind -1; of all: kind 24 ' "$out/report" || say "it should pick from kind 24"
-check threads-all-472 "$wide cpu -1, tid 8, switches 8, thread 8, flags 8"
-echo "=== threads-one"
-"$out/threads-one" tpwaiters > "$out/report" || say "it should do without the other processes"
-cat "$out/report"
-grep -q 'one process: kind 17; of all: kind -1 ' "$out/report" &&
-  grep -q 'switches 0, thread -1, flags -1' "$out/report" &&
-  grep -qE '^tid=[0-9]+ state=sleep\(signal\?\) wait="piperd" .* name=w-read-1$' "$out/report" ||
-  say "it should give the threads of the process alone"
-echo "=== threads-none"
-"$out/threads-none" tpwaiters > "$out/report" && say "without a list of threads it should stop"
-cat "$out/report"
-grep -q 'no question gives the threads' "$out/report" && grep -q '^  kind 8: known, ' "$out/report" &&
-  grep -q '^  kind 17: No such file or directory, ' "$out/report" &&
-  ! grep -qE '^(==|threads: done|--)' "$out/report" || say "it should say what the kernel knows"
+has 'asked for with kind 24$'
+check threads-pid "$wide cpu -1, tid 8, switches 8, thread 8, flags 8" 0 first
+has 'asked for with kind 17$'
+check threads-uid "$same" 0 first
+has 'asked for with kind 21$'
+for other in noread own procs; do
+  check threads-$other "$same"
+  has 'asked for with kind 24$'
+done
+run threads-first 3
+first
+has '^  no question gives the threads$'
+has '^process pid=[0-9]+ comm=tpwaiters first: .* name=o-lockf$'
+has '^threads: done$'
+run threads-hidden 0
+has 'channels hidden, times of sleep right'
+has '^tid=[0-9]+ state=sleep\(no-signal\) wait="ppwait" lock="" for=[1-9][0-9]*s .* name=w-fork$'
+run threads-names 0
+has "the thread's name is not in the record"
+has '^tid=[0-9]+ state=sleep wait="piperd" lock="" for=[1-9]'
+run threads-tids 0
+has 'cpu -1, tid -1, switches -1, thread -1, flags -1'
+has '^  own record, words that are not 0: 0:[0-9a-f]+ '
+has '^tid=\? state=sleep\(signal\?\) wait="piperd" lock="" for=[1-9][0-9]*s .* name=w-read-1$'
 # moved fields before the names: it must say so and stop, and give the places
 for gap in 72 394; do
-  echo "=== threads-$gap"
-  "$out/threads-$gap" tpwaiters > "$out/report" && say "a layout it cannot know was taken for good"
-  cat "$out/report"
-  grep -q 'nothing else is read' "$out/report" && ! grep -qE '^(==|threads: done|--)' "$out/report" ||
-    say "it should have stopped"
+  run threads-$gap 1
+  has 'nothing is said about other processes'
+  has '^  own record, words that are not 0: '
+  hasnt '^(==|threads: done|--|process |tid=)'
 done
-grep -q "the helper's name is at .*: 402\]" "$out/report" || say "the name should be found at 402"
-code=0; "$out/threads" no-such-process > "$out/none" || code=$?
-[ $code = 2 ] && grep -q 'no such process among' "$out/none" &&
-  grep -q " pid=$pid threads=7 comm=tpwaiters" "$out/none" ||
-  say "exit $code without the process: $(head -5 "$out/none")"
+has "the thread's name is at 402\$"
+code=0; "$out/threads" no-such-process > "$out/report" || code=$?
+[ $code = 2 ] || say "it ended with $code without the process"
+has '^no such process among [0-9]+$'
+has "^process pid=$pid comm=tpwaiters first: .* wait=\"nanslp\" "
+has 'other pid=.* wait="ppwait" .* name=w-fork$'
 [ $bad = 0 ] && echo "as expected"
 exit $bad
