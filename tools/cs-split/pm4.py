@@ -42,6 +42,9 @@ def used(k, st, op, body):
         if reg == 0x2840C: return "index" in op and get("uconfig", 0x3092C, 1) & 1 == 1  # primitive restart
         if 0x28644 <= reg < 0x286C4:  # the inputs of the pixel shader
             n = get("ctx", 0x286D8, 32); return (reg - 0x28644) // 4 < (n & 63) + (n >> 9 & 31)
+        # Where the depth and stencil target is and how large, with neither of the two on (no format).
+        if reg in (0x28008, 0x28014, 0x2801C, 0x28028, 0x2802C, 0x2803C, 0x28ABC, *range(0x28048, 0x28058, 4), *range(0x28068, 0x2807C, 4)):
+            return get("ctx", 0x28040, 1) & 3 != 0 or get("ctx", 0x28044, 1) & 1 != 0
         if reg in (0x28708, 0x287FC, 0x28B4C): return bool(ngg)
         if reg in (0x28A44, 0x28B90): return bool(ngg or stages >> 5 & 1)
         if reg == 0x28A40: return not ngg
