@@ -58,7 +58,10 @@ jobs:
           export -f one; find dxil-spirv/shaders -name '*.comp' -o -name '*.frag' -o -name '*.vert' | xargs -P4 -I{} bash -c 'one "$1"' _ {}
           python3 kit/tools/aco-real/dxil.py extract dxil hlsl-out
           rm -r dxil-spirv/build build # the kit has to be complete by itself
+          SHORT=1 JOBS=4 bash kit/tools/aco-real/run.sh kit dxil out 1000 20
+          rm out/new/complete; date > out/base/seen # as if stopped in the second driver
           JOBS=4 bash kit/tools/aco-real/run.sh kit dxil out 1000 20
+          test -e out/base/seen
       - if: always()
         uses: actions/upload-artifact@v4
         with:
