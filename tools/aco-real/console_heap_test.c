@@ -42,7 +42,8 @@ static void *worker(void *p)
 int main(void)
 {
    if (!(report = (int (*)(char *, size_t))dlsym(RTLD_DEFAULT, "heap_line"))) return 1;
-   free(malloc(300 << 10)); look("start");
+   for (size_t n = 100; n < 1 << 20; n *= 3000) { char *volatile p = malloc(n); free(p); } /* the two arenas of this thread */
+   look("start");
    blocks(64 * MiB, 4, 64.0625, 0, "4 of 64 MiB");
    blocks(32 * MiB, 8, 32.0625, 0, "8 of 32 MiB");
    blocks(4 * MiB, 32, 6, 1, "32 of 4 MiB");
