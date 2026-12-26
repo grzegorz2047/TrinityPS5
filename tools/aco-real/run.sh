@@ -37,5 +37,5 @@ for v in base new; do make $v ${v}32 cswave32,pswave32,gewave32; done; compare b
 make old_nonsense old_nonsense; echo "for information, does the old driver read values that it never wrote:"; compare base old_nonsense --information
 echo "== faults on purpose:"
 make shadow_first_pred fault_arrays; arrays fault_arrays; grep -hq "shadow: block" "$work"/fault_arrays/*.err || { echo "NOT NOTICED"; bad=1; }
-make no_merge fault_code; compare base fault_code --expect-difference
+make no_merge fault_code; compare base fault_code --expect-one
 head -1 "$work/base/part0.err"; echo "$(wc -l < "$work/picked") shaders picked, $(wc -l < "$work/untranslated") not translated"; [ $bad = 0 ] && echo "as expected"; exit $bad

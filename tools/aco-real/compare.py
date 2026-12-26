@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""compare.py WORK A B [--expect-difference|--information]: compare the results of two drivers for the picked shaders."""
+"""compare.py WORK A B [--expect-difference|--expect-one|--information]: compare the results of two drivers for the picked shaders."""
 import collections, pathlib, statistics, struct, sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "aco-rows"))
 from cachefile import parse, spans
@@ -97,13 +97,14 @@ def main():
     if "--information" in sys.argv:
         return 0
     enough = count["same"] >= 0.95 * len(names)
-    if not enough and "--expect-difference" not in sys.argv:
+    if not enough and not any(a.startswith("--expect") for a in sys.argv):
         print("  TOO FEW COMPARED")
     wrong = bool(bad) or not enough
-    if "--expect-difference" in sys.argv:
-        # Both kinds of files, for they are read in two ways.
-        wrong = len(kinds) < 2
-        print("  noticed" if not wrong else "  NOT NOTICED in both kinds of files")
+    expected = 2 if "--expect-difference" in sys.argv else 1 if "--expect-one" in sys.argv else 0
+    if expected:
+        # 2: in both kinds of files, for they are read in two ways.
+        wrong = len(kinds) < expected
+        print("  NOT NOTICED" if wrong else "  noticed")
     return wrong
 
 
