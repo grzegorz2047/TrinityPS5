@@ -103,6 +103,11 @@ def main():
                  "    v5 += pay; if (v5 > v7) break; }\n  b.d[v5 & 1023u] = v1 + v9;\n")
         (out / f"r{n:03}_{size}.rgen").write_text("#version 460\n#extension GL_EXT_ray_tracing : require\n"
             "layout(set=0,binding=1) uniform accelerationStructureEXT as; layout(location=0) rayPayloadEXT uint pay;\n" + g.main() + trace + "}\n")
+    # Only for the measurement of memory, they take long.
+    big = out.with_name(out.name + "_big"); big.mkdir(exist_ok=True)
+    for n, size in enumerate([3000, 4500, 6000]):
+        g = Gen(random.Random(700 + n), size, "gl_GlobalInvocationID.x")
+        (big / f"c9{n:02}_{size}.comp").write_text(f"#version 460\nlayout(local_size_x=8, local_size_y=8) in;\n{g.main()}}}\n")
     (out / "quad.vert").write_text("#version 460\nlayout(location=0) out vec4 c;\nvoid main() { gl_Position = vec4(gl_VertexIndex & 1, gl_VertexIndex >> 1, 0, 1); c = gl_Position * 0.5; }\n")
     (out / "a.rmiss").write_text("#version 460\n#extension GL_EXT_ray_tracing : require\nlayout(location=0) rayPayloadInEXT uint pay;\nvoid main() { pay = pay * 3u + 1u; }\n")
     (out / "a.rchit").write_text("#version 460\n#extension GL_EXT_ray_tracing : require\nlayout(set=0,binding=0) buffer B { uint d[]; } b;\nlayout(location=0) rayPayloadInEXT uint pay;\nvoid main() { if ((pay & 1u) == 0u) pay += b.d[gl_PrimitiveID & 1023]; else pay ^= uint(gl_HitTEXT); }\n")

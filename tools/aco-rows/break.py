@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""break.py NEW.cpp DIR writes the variants of run.sh: one that counts, four with one fault each, and one
+"""break.py NEW.cpp DIR writes the variants of run.sh: one that counts, six with one fault each, and one
 that fills each array with nonsense first (old_nonsense: the same for DIR/base.cpp).
 break.py --table LOG sums up what the counting one wrote."""
 import pathlib, re, sys
@@ -46,5 +46,9 @@ text = new
 for kind in ("logical", "linear"):
     write(f"no_{kind}", f"         for (uint32_t pred : block.{kind}_preds)\n            last_reader[pred] = std::max(last_reader[pred], block.index);\n", "")
 write("one_early", "last_reader[block_index] <= current_block->index)", "last_reader[block_index] <= current_block->index + 1)")
+# Faults in what an array holds, not in how long it lives.
+write("first_pred", "for (unsigned i = 1; i < num_preds; ++i) {\n         unsigned pred", "for (unsigned i = 1; i < 1; ++i) {\n         unsigned pred")
+write("no_merge", "      /* Mark overwritten if it doesn't match with other predecessors. */\n",
+      "      std::fill_n(regs(block_index).begin() + min_reg, num_regs, overwritten_untrackable);\n")
 write("loop_header", "         std::fill(regs(block->index).begin(), regs(block->index).end(), overwritten_untrackable);\n",
       "         std::fill(regs(block->index).begin(), regs(block->index).end(), not_written_yet);\n")

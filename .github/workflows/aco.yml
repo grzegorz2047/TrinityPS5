@@ -17,7 +17,7 @@ jobs:
           - { name: as on the console, ndebug: "true" }
     name: same code (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       MESA: https://github.com/mpereiraesaa/PS5_Mesa.git
       MESA_REV: 01d70579b8d410d6a482e36c6f184798ae4c83ad
@@ -42,7 +42,10 @@ jobs:
             -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
             -Dbuild-tests=false -Dallow-fallback-for=libdrm --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
       - name: Build and compare
-        run: bash tools/aco-rows/diag.sh mesa build out
+        run: bash tools/aco-rows/run.sh mesa build out
+      - name: Mesa's own tests of the compiler, with the patch
+        if: matrix.ndebug == 'false' && !cancelled()
+        run: ninja -C build src/amd/compiler/tests/aco_tests | tail -2 && meson test -C build --no-rebuild aco_tests --print-errorlogs
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -51,5 +54,5 @@ jobs:
             out/*.log
             out/out/*/*.txt
             out/out/*/*.err
-            out/bin/**
+            out/out/*/*.failed
           if-no-files-found: ignore
