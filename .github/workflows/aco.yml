@@ -1,7 +1,7 @@
 name: ACO live sets
 on:
   push:
-    branches: [aco-o2-check]
+    branches: [aco-idset]
 permissions:
   contents: read
 concurrency:
@@ -13,6 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { name: with assertions, ndebug: "false" }
           - { name: as on the console, ndebug: "true" }
     name: same code (${{ matrix.name }})
     runs-on: ubuntu-24.04
@@ -44,6 +45,8 @@ jobs:
         run: bash tools/aco-rows/o2.sh mesa build out
       - name: Mesa's own tests of the compiler, with the patch
         if: matrix.ndebug == 'false' && !cancelled()
+        run: ninja -C build src/amd/compiler/tests/aco_tests | tail -2 && meson test -C build --no-rebuild aco_tests --print-errorlogs
+      - name: Mesa's own tests of the compiler, with both patches
         run: ninja -C build src/amd/compiler/tests/aco_tests | tail -2 && meson test -C build --no-rebuild aco_tests --print-errorlogs
       - if: always()
         uses: actions/upload-artifact@v4

@@ -15,7 +15,7 @@ def is_shader(d):
 
 
 for gpu in ("gfx1013", "navi10", "navi21", "navi31", "vega10", "polaris10"):
-    for a, b in (("b1", "b2"), ("b1", "b3"), ("n1", "n2"), ("b1", "n1"), ("b2", "n2"), ("b3", "n3")):
+    for a, b in (("b1", "n1"), ("b1", "r1"), ("n1", "r1"), ("r1", "r2")):
         files = sorted(p.name for p in (root / a / gpu).iterdir())
         assert files == sorted(p.name for p in (root / b / gpu).iterdir())
         differ, where, other, shaders, examples = 0, collections.Counter(), 0, 0, []
