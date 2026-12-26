@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <vulkan/vulkan.h>
 
 static PFN_vkGetInstanceProcAddr gipa;
@@ -101,6 +102,8 @@ int main(int argc, char **argv)
       VkShaderModule m = load(argv[2], name);
       VkPipeline pipe = 0;
       if (start) start();
+      struct timespec t0, t1;
+      clock_gettime(CLOCK_MONOTONIC, &t0);
 #define STAGE(s, mod) {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = s, .module = mod, .pName = "main"}
       if (name[0] == 'c') {
          VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = STAGE(VK_SHADER_STAGE_COMPUTE_BIT, m), .layout = layout};
@@ -132,7 +135,9 @@ int main(int argc, char **argv)
             .maxPipelineRayRecursionDepth = 2, .layout = layout};
          OK(I(vkCreateRayTracingPipelinesKHR)(dev, VK_NULL_HANDLE, cache, 1, &ci, NULL, &pipe));
       }
+      clock_gettime(CLOCK_MONOTONIC, &t1);
       if (print) print(name);
+      fprintf(stderr, "time %s %.1f\n", name, (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
       size_t size = 0;
       OK(I(vkGetPipelineCacheData)(dev, cache, &size, NULL));
       void *data = malloc(size);

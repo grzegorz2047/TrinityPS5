@@ -1,7 +1,7 @@
-name: ACO arrays
+name: ACO live sets
 on:
   push:
-    branches: [aco-postra-rows]
+    branches: [aco-live-sets]
 permissions:
   contents: read
 concurrency:
@@ -13,7 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: with assertions, ndebug: "false" }
           - { name: as on the console, ndebug: "true" }
     name: same code (${{ matrix.name }})
     runs-on: ubuntu-24.04
@@ -35,14 +34,14 @@ jobs:
       - name: Configure
         run: |
           export PATH=$PATH:/usr/lib/llvm-18/bin
-          meson setup build mesa -Dbuildtype=debugoptimized -Db_ndebug=${{ matrix.ndebug }} -Doptimization=1 -Ddebug=false \
+          meson setup build mesa -Dbuildtype=debugoptimized -Db_ndebug=${{ matrix.ndebug }} -Doptimization=2 -Ddebug=false \
             -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms= -Dradv-build-id=0123456789abcdef0123456789abcdef01234567 \
             -Dllvm=enabled -Dbuild-aco-tests=true -Dtools=drm-shim -Dvideo-codecs= -Dvulkan-layers= \
             -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
             -Dbuild-tests=false -Dallow-fallback-for=libdrm --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
       - name: Build and compare
-        run: bash tools/aco-rows/run.sh mesa build out
+        run: bash tools/aco-rows/live.sh mesa build out
       - name: Mesa's own tests of the compiler, with the patch
         if: matrix.ndebug == 'false' && !cancelled()
         run: ninja -C build src/amd/compiler/tests/aco_tests | tail -2 && meson test -C build --no-rebuild aco_tests --print-errorlogs

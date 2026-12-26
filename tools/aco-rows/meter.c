@@ -14,10 +14,13 @@ extern void *__libc_malloc(size_t), *__libc_calloc(size_t, size_t), *__libc_real
 extern void __libc_free(void *);
 
 enum { TOP = 3, DEPTH = 24 };
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static size_t now, base, peak;
 static struct { size_t size; int n; void *pc[DEPTH]; } top[TOP];
 static __thread int inside;
+static size_t seen;
+static int peak_n;
+static void *peak_pc[DEPTH];
 
 static void add(void *p, size_t asked)
 {
@@ -27,7 +30,13 @@ static void add(void *p, size_t asked)
    if (asked >= 256 * 1024 && !inside) { inside = 1; n = backtrace(pc, DEPTH); inside = 0; }
    pthread_mutex_lock(&lock);
    now += malloc_usable_size(p);
-   if (now > peak) peak = now;
+   if (now > peak) {
+      peak = now;
+      if (now > seen + 1024 * 1024 && !inside) {
+         seen = now;
+         inside = 1; peak_n = backtrace(peak_pc, DEPTH); inside = 0;
+      }
+   }
    if (n) {
       /* One entry for each caller: a buffer that doubles counts once, with its largest size. */
       int same = -1, least = 0;
@@ -55,11 +64,22 @@ int posix_memalign(void **out, size_t a, size_t n) { void *p = memalign(a, n); i
 
 void meter_start(void)
 {
-   pthread_mutex_lock(&lock); base = peak = now; memset(top, 0, sizeof(top)); pthread_mutex_unlock(&lock);
+   pthread_mutex_lock(&lock); base = peak = seen = now; peak_n = 0; memset(top, 0, sizeof(top)); pthread_mutex_unlock(&lock);
+}
+static void frames(void **pc, int n)
+{
+   for (int k = 0; k < n; k++) {
+      Dl_info d; struct link_map *m;
+      if (dladdr1(pc[k], &d, (void **)&m, RTLD_DL_LINKMAP) && m->l_name && strstr(m->l_name, "/out/"))
+         fprintf(stderr, " %lx", (unsigned long)((char *)pc[k] - (char *)m->l_addr) - 1);
+   }
+   fputc('\n', stderr);
 }
 void meter_print(const char *name)
 {
    size_t p = peak - base;
+   fprintf(stderr, "atpeak %s", name);
+   frames(peak_pc, peak_n);
    for (int i = 0; i < TOP; i++) {
       if (!top[i].size) continue;
       fprintf(stderr, "meter %s peak %zu block %zu", name, p, top[i].size);
