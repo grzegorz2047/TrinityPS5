@@ -10,3 +10,6 @@ a folder of compiled D3D12 shaders (DXIL). They are read where they are; none be
    machine code byte for byte, with the time and the peak memory of each compile.
 
 The workflow runs all of this with the test shaders of dxil-spirv.
+
+`console_heap.sh` builds the heap that the driver has on the console as a library for the computer. With it `real` shows
+how much direct memory a compile takes and how much of it stays taken afterwards. glibc's figures do not show that.

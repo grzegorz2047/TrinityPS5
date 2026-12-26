@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * real DRIVER.so SPIRV_DIR OUT_DIR < NAMES: compile each shader, in a process of its own, and write the
  * driver's result to OUT_DIR. Prints "NAME ok|failed|signal N|time MILLISECONDS PEAK_BYTES" for each.
+ * With STEPS=1 a line is one process: "A B,C" compiles A and B at the same time, then C. The pipelines stay,
+ * and what heap_line() of a preloaded library says is printed after each step.
  * The resources are laid out like dxil-spirv --bindless expects them, which is close to what vkd3d-proton does:
  * one large array for each kind, with any type of resource in it. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +26,7 @@
 static PFN_vkGetInstanceProcAddr gipa;
 static VkInstance inst;
 static VkDevice dev;
-static const char *name = "setup";
+static __thread const char *name = "setup";
 enum { SETS = 16, SAMPLERS = 2, SECONDS = 300, SPARE_KB = 1500 * 1024 };
 static VkDescriptorSetLayout sets[SETS];
 static VkPipelineLayout layout;
@@ -57,7 +60,7 @@ static void wait_for_memory(void)
    exit(5);
 }
 
-static void make(const char *dir, const char *out)
+static void make(const char *dir, const char *out, int alone)
 {
    char path[4096];
    size_t n, size = 0;
@@ -72,8 +75,8 @@ static void make(const char *dir, const char *out)
    size_t (*peak)(void) = (size_t (*)(void))dlsym(RTLD_DEFAULT, "meter_peak");
    struct timespec a, b;
    void *data;
-   if (start) start();
-   clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a);
+   if (start && alone) start();
+   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &a);
    if (model == 5) {
       VkPipelineCacheCreateInfo pci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
       VkPipelineCache cache;
@@ -84,17 +87,19 @@ static void make(const char *dir, const char *out)
       OK(I(vkCreateShaderModule)(dev, &mi, NULL, &ci.stage.module));
       VkPipeline pipe;
       OK(I(vkCreateComputePipelines)(dev, cache, 1, &ci, NULL, &pipe));
-      clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &b);
+      clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
       OK(I(vkGetPipelineCacheData)(dev, cache, &size, NULL));
       data = calloc(1, size);
       OK(I(vkGetPipelineCacheData)(dev, cache, &size, data));
+      I(vkDestroyPipelineCache)(dev, cache, NULL);
+      I(vkDestroyShaderModule)(dev, ci.stage.module, NULL);
    } else if (model == 0 || model == 4) {
       VkShaderCreateInfoEXT ci = {VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT, .codeType = VK_SHADER_CODE_TYPE_SPIRV_EXT,
          .stage = model ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, .nextStage = model ? 0 : VK_SHADER_STAGE_FRAGMENT_BIT,
          .codeSize = n, .pCode = code, .pName = entry, .setLayoutCount = SETS, .pSetLayouts = sets, .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
       VkShaderEXT shader;
       OK(I(vkCreateShadersEXT)(dev, 1, &ci, NULL, &shader));
-      clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &b);
+      clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
       OK(I(vkGetShaderBinaryDataEXT)(dev, shader, &size, NULL));
       data = calloc(1, size);
       OK(I(vkGetShaderBinaryDataEXT)(dev, shader, &size, data));
@@ -108,7 +113,29 @@ static void make(const char *dir, const char *out)
    char line[512];
    int len = snprintf(line, sizeof(line), "%s ok %.1f %zu\n", name, (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6, peak ? peak() : 0);
    if (write(1, line, len) != len) _exit(4);
-   _exit(0); /* without the driver's clean-up, for the next one is a new process */
+   if (alone) _exit(0); /* without the driver's clean-up, for the next one is a new process */
+   free(data); free(code);
+}
+
+struct job { pthread_t thread; const char *name, *dir, *out; };
+static void *one_job(void *p) { struct job *j = p; name = j->name; make(j->dir, j->out, 0); return NULL; }
+
+static void steps(char *line, const char *dir, const char *out)
+{
+   int (*report)(char *, size_t) = (int (*)(char *, size_t))dlsym(RTLD_DEFAULT, "heap_line");
+   char *next, *word, text[512];
+   for (int step = 1; line; line = next, step++) {
+      if ((next = strchr(line, ','))) *next++ = 0;
+      struct job jobs[16];
+      int n = 0;
+      for (word = strtok(line, " "); word && n < 16; word = strtok(NULL, " "), n++) {
+         jobs[n] = (struct job){0, word, dir, out};
+         if (pthread_create(&jobs[n].thread, NULL, one_job, &jobs[n])) _exit(4);
+      }
+      for (int i = 0; i < n; i++) pthread_join(jobs[i].thread, NULL);
+      if (report && report(text, sizeof(text)) > 0) dprintf(1, "step %d of %d: %s\n", step, n, text);
+   }
+   _exit(0);
 }
 
 int main(int argc, char **argv)
@@ -181,7 +208,7 @@ int main(int argc, char **argv)
    OK(I(vkCreatePipelineLayout)(dev, &lci, NULL, &layout));
    fprintf(stderr, "device %s, %u of %zu extensions\n", props.deviceName, used, LEN(wanted));
 
-   char line[512];
+   static char line[1 << 16];
    int made = 0;
    setvbuf(stdout, NULL, _IOLBF, 0);
    while (fgets(line, sizeof(line), stdin)) {
@@ -191,13 +218,14 @@ int main(int argc, char **argv)
       pid_t pid = fork();
       if (pid < 0) { perror("fork"); return 1; }
       if (!pid) {
-         struct rlimit most = {limit, limit}, none = {0, 0}, cpu = {SECONDS, SECONDS + 1};
+         struct rlimit most = {limit, limit}, none = {0, 0}, cpu = {getenv("STEPS") ? 4 * SECONDS : SECONDS, 4 * SECONDS + 1};
          prctl(PR_SET_PDEATHSIG, SIGKILL);
          setrlimit(RLIMIT_DATA, &most);
          setrlimit(RLIMIT_CORE, &none);
          setrlimit(RLIMIT_CPU, &cpu);
          alarm(4 * SECONDS);
-         make(argv[2], argv[3]);
+         if (getenv("STEPS")) steps(line, argv[2], argv[3]);
+         make(argv[2], argv[3], 1);
       }
       int status;
       waitpid(pid, &status, 0);

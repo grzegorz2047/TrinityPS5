@@ -14,6 +14,8 @@ jobs:
     env:
       MESA: https://github.com/mpereiraesaa/PS5_Mesa.git
       MESA_REV: 01d70579b8d410d6a482e36c6f184798ae4c83ad
+      SDK_REV: 88d6e41ec7ee7e76d871ff14cd78b5cc4c8e5989
+      SDK_PATCHES_REV: b82fc62ff46a4f030043b0054419523f9e338c26
       SPIRV_REV: 5544e4080ad9d13863be6c2809b627a183d99c6e
       DXC: https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2407/linux_dxc_2024_07_31.x86_64.tar.gz
     steps:
@@ -43,6 +45,12 @@ jobs:
             -Dbuild-tests=false -Dallow-fallback-for=libdrm --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
       - name: Build
         run: bash tools/aco-real/build.sh mesa build dxil-spirv kit
+      - name: The console's heap, on the computer
+        run: |
+          git init -q sdk && (cd sdk && git fetch -q --depth 1 https://github.com/mihawk-99/PS5_PayloadSDK.git "$SDK_REV" && git checkout -q FETCH_HEAD)
+          git init -q xsx && (cd xsx && git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY_OWNER/TrinityXSX.git" "$SDK_PATCHES_REV" && git checkout -q FETCH_HEAD)
+          for p in xsx/patches/ps5-payload-sdk/000[1-4]*.patch; do patch -d sdk -p1 -s < "$p"; done
+          mkdir heap; bash tools/aco-real/console_heap.sh sdk heap
       - uses: actions/upload-artifact@v4
         with:
           name: kit
@@ -62,6 +70,10 @@ jobs:
           rm out/new/complete; date > out/base/seen # as if stopped in the second driver
           JOBS=4 bash kit/tools/aco-real/run.sh kit dxil out 1000 20
           test -e out/base/seen
+          sort -k4,4nr <(cat out/base/*.log | grep " ok ") | grep comp | head -6 | cut -d' ' -f1 | xargs | awk '{print $1" "$2","$3","$4" "$5","$6}' > steps
+          for m in 0 4194304 4128768 33554432; do echo "limit $m"; [ $m = 0 ] || export ACO_POOL_MAX=$m
+            STEPS=1 MESA_SHADER_CACHE_DISABLE=true AMDGPU_GPU_ID=gfx1013 LD_PRELOAD="$PWD/heap/console_heap.so $PWD/kit/shim.so" kit/real kit/limit.so out/spv heap < steps
+            for n in $(tr ', ' '  ' < steps); do cmp heap/$n.bin out/base/$n.bin; done; done
       - if: always()
         uses: actions/upload-artifact@v4
         with:

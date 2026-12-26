@@ -17,6 +17,9 @@ pool() { g++ -std=c++20 -g -O1 -fsanitize=address,undefined -w -DHAVE_ENDIAN_H -
   "$kit/work/pool_test"; }
 if pool; then echo "the test of the pool does not notice the old growth"; exit 1; fi
 patch -d "$src" -p1 -s < "$here/aco-pool-growth.patch"; pool; variant pool
+# The same with a limit that can be set, in bytes, to find the best one.
+sed -i 's|static constexpr size_t maximum_growth = .*;|static inline const size_t maximum_growth = getenv("ACO_POOL_MAX") ? strtoull(getenv("ACO_POOL_MAX"), nullptr, 10) : SIZE_MAX / 4;|; s|^#include <cassert>|&\n#include <cstdint>\n#include <cstdlib>|' "$src/src/amd/compiler/aco_util.h"
+grep -q ACO_POOL_MAX "$src/src/amd/compiler/aco_util.h"; variant limit
 for p in "base new" "new next" "base next" "next pool"; do read -r a b <<< "$p"; if cmp -s "$kit/$a.so" "$kit/$b.so"; then echo "$a and $b are one driver"; exit 1; fi; done
 strip --strip-debug -o "$kit/shim.so" "$build/$shim"
 if ldd "$kit/new.so" "$kit/shim.so" | grep -E "LLVM|not found"; then echo "the driver needs more than a plain system has"; exit 1; fi
@@ -33,6 +36,6 @@ cmake -S "$spirv" -B "$spirv/build" -G Ninja -DCMAKE_BUILD_TYPE=Release > "$kit/
 ninja -C "$spirv/build" dxil-spirv > "$kit/work/spirv.log" || { tail -30 "$kit/work/spirv.log"; exit 1; }
 strip -o "$kit/dxil-spirv" "$spirv/build/dxil-spirv"
 mkdir -p "$kit/lib"; cp -L "$spirv"/build/libdxil-spirv-c-shared.so.2 "$kit/lib/"
-gcc -O1 -Wall -Werror -Wno-missing-braces -I "$src/include" "$here/real.c" -ldl -o "$kit/real"
+gcc -O1 -Wall -Werror -Wno-missing-braces -I "$src/include" "$here/real.c" -ldl -lpthread -o "$kit/real"
 gcc -O2 -fPIC -shared "$here/meter.c" -ldl -lpthread -o "$kit/meter.so"
 mkdir -p "$kit/tools"; cp -r "$here" "$rows" "$kit/tools/"; ldd "$kit/dxil-spirv" "$kit/real" "$kit/new.so"
