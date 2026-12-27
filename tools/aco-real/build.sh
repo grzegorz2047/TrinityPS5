@@ -44,6 +44,8 @@ ed(sys.argv[2], [("static bool\nnir_algebraic_instr(", """extern __attribute__((
 static bool\nnir_algebraic_instr("""), ("         if (state->numlsb_ht->entries)\n", "         if (state->numlsb_ht->entries && meter_clear) meter_clear();\n         if (state->numlsb_ht->entries)\n")])
 P
 variant walks; cp "$kit/work/phi.c" "$src/$phi"; cp "$kit/work/search.c" "$src/$search"; patch -d "$src" -R -p1 -s < "$here/nir-phi-walk-limit.patch"
+# Mesa's correction of the same walk, of 2026-12-01: two components of one vector are two values.
+patch -d "$src" -p1 -s < "$here/mesa/2f052e90.patch"; variant component; patch -d "$src" -R -p1 -s < "$here/mesa/2f052e90.patch"
 # Two fixes from Mesa itself, of 2026-11-16, for a pass that takes minutes for some shaders.
 for p in 8159fedf f55dc332; do patch -d "$src" -p1 -s < "$here/mesa/$p.patch"; done; variant vars
 patch -d "$src" -p1 -s < "$here/nir-phi-walk-limit.patch"; variant all; patch -d "$src" -R -p1 -s < "$here/nir-phi-walk-limit.patch" # both
@@ -53,7 +55,7 @@ cp "$kit/work/vars.c" "$src/src/compiler/nir/nir_opt_copy_prop_vars.c"
 # The same with a limit that can be set, in bytes, to find the best one.
 sed -i 's|static constexpr size_t maximum_growth = .*;|static inline const size_t maximum_growth = getenv("ACO_POOL_MAX") ? strtoull(getenv("ACO_POOL_MAX"), nullptr, 10) : SIZE_MAX / 4;|; s|^#include <cassert>|&\n#include <cstdint>\n#include <cstdlib>|' "$src/src/amd/compiler/aco_util.h"
 grep -q ACO_POOL_MAX "$src/src/amd/compiler/aco_util.h"; variant limit
-for p in "base new" "new next" "base next" "next pool" "pool vars" "vars ssafix" "pool phis" "phis walks" "vars all" "phis all"; do read -r a b <<< "$p"; if cmp -s "$kit/$a.so" "$kit/$b.so"; then echo "$a and $b are one driver"; exit 1; fi; done
+for p in "base new" "new next" "base next" "next pool" "pool vars" "vars ssafix" "pool phis" "phis walks" "pool component" "vars all" "phis all"; do read -r a b <<< "$p"; if cmp -s "$kit/$a.so" "$kit/$b.so"; then echo "$a and $b are one driver"; exit 1; fi; done
 strip --strip-debug -o "$kit/shim.so" "$build/$shim"
 if ldd "$kit/new.so" "$kit/shim.so" | grep -E "LLVM|not found"; then echo "the driver needs more than a plain system has"; exit 1; fi
 

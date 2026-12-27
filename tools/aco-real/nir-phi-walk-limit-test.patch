@@ -1,17 +1,18 @@
 diff --git a/src/compiler/nir/tests/range_analysis_tests.cpp b/src/compiler/nir/tests/range_analysis_tests.cpp
-index 2bbf1ca..7a8333b 100644
+index 2bbf1ca..c7ee3e6 100644
 --- a/src/compiler/nir/tests/range_analysis_tests.cpp
 +++ b/src/compiler/nir/tests/range_analysis_tests.cpp
-@@ -298,6 +298,74 @@ TEST_F(unsigned_upper_bound_test, loop_phi_bcsel)
+@@ -298,6 +298,98 @@ TEST_F(unsigned_upper_bound_test, loop_phi_bcsel)
     _mesa_hash_table_destroy(range_ht, NULL);
  }
  
 +/* A loop header phi x with the start value 8 and a chain of "length" values
 + * v[i] = bcsel(c, x, v[i - 1]) that leads back to it. A walk from x visits x, the
 + * start value and the chain, but finds only one source. Every value is 8.
++ * With "chain_first" the start value comes after the chain in the phi.
 + */
 +static nir_phi_instr *
-+build_phi_chain(nir_builder *b, unsigned length, nir_def **middle)
++build_phi_chain(nir_builder *b, unsigned length, bool chain_first, nir_def **middle)
 +{
 +   nir_def *start = nir_imm_int(b, 8);
 +   nir_def *cond = nir_imm_false(b);
@@ -30,48 +31,71 @@ index 2bbf1ca..7a8333b 100644
 +   }
 +   nir_pop_loop(b, NULL);
 +
-+   nir_phi_instr_add_src(phi, nir_def_block(start), start);
++   if (!chain_first)
++      nir_phi_instr_add_src(phi, nir_def_block(start), start);
 +   nir_phi_instr_add_src(phi, nir_def_block(last), last);
++   if (chain_first)
++      nir_phi_instr_add_src(phi, nir_def_block(start), start);
 +   b->cursor = nir_before_instr(nir_def_instr(first));
 +   nir_builder_instr_insert(b, &phi->instr);
++   b->cursor = nir_after_impl(b->impl);
 +   nir_validate_shader(b->shader, NULL);
 +   return phi;
 +}
 +
 +static void
-+expect_phi_chain(nir_builder *b, unsigned length, unsigned lsb, unsigned uub)
++expect_phi_chain(nir_builder *b, unsigned length, bool chain_first, unsigned lsb, unsigned uub)
 +{
-+   nir_def *middle = NULL;
-+   nir_phi_instr *phi = build_phi_chain(b, length, &middle);
++   nir_def *middle = NULL, *other_middle = NULL;
++   nir_phi_instr *phi = build_phi_chain(b, length, chain_first, &middle);
++   nir_phi_instr *other = build_phi_chain(b, 10, chain_first, &other_middle);
 +
 +   /* Twice each: computed, and from the table. */
 +   struct hash_table *ht = _mesa_pointer_hash_table_create(NULL);
 +   for (unsigned i = 0; i < 2; i++)
 +      EXPECT_EQ(nir_def_num_lsb_zero(ht, nir_get_scalar(&phi->def, 0)), lsb);
 +   EXPECT_EQ(nir_def_num_lsb_zero(ht, nir_get_scalar(middle, 0)), lsb);
++   /* Another loop does not suffer from the first one. */
++   EXPECT_EQ(nir_def_num_lsb_zero(ht, nir_get_scalar(&other->def, 0)), 3);
 +   _mesa_hash_table_clear(ht, NULL);
 +   for (unsigned i = 0; i < 2; i++)
 +      EXPECT_EQ(nir_unsigned_upper_bound(b->shader, ht, nir_get_scalar(&phi->def, 0)), uub);
 +   EXPECT_EQ(nir_unsigned_upper_bound(b->shader, ht, nir_get_scalar(middle, 0)), uub);
++   EXPECT_EQ(nir_unsigned_upper_bound(b->shader, ht, nir_get_scalar(&other->def, 0)), 8);
 +   _mesa_hash_table_destroy(ht, NULL);
 +}
 +
 +/* The longest walk that is allowed, MAX_PHI_WALK values, still has the exact answer. */
 +TEST_F(unsigned_upper_bound_test, longest_phi_walk)
 +{
-+   expect_phi_chain(b, 1024 - 2, 3, 8);
++   expect_phi_chain(b, 1024 - 2, false, 3, 8);
++}
++
++TEST_F(unsigned_upper_bound_test, longest_phi_walk_chain_first)
++{
++   expect_phi_chain(b, 1024 - 2, true, 3, 8);
 +}
 +
 +/* One value more, and nothing may be claimed about the phi. */
 +TEST_F(unsigned_upper_bound_test, too_long_phi_walk)
 +{
-+   expect_phi_chain(b, 1024 - 1, 0, UINT32_MAX);
++   expect_phi_chain(b, 1024 - 1, false, 0, UINT32_MAX);
++}
++
++TEST_F(unsigned_upper_bound_test, too_long_phi_walk_chain_first)
++{
++   expect_phi_chain(b, 1024 - 1, true, 0, UINT32_MAX);
 +}
 +
 +/* The same with very many values. */
 +TEST_F(unsigned_upper_bound_test, far_too_long_phi_walk)
 +{
-+   expect_phi_chain(b, 20000, 0, UINT32_MAX);
++   expect_phi_chain(b, 20000, false, 0, UINT32_MAX);
++}
++
++TEST_F(unsigned_upper_bound_test, far_too_long_phi_walk_chain_first)
++{
++   expect_phi_chain(b, 20000, true, 0, UINT32_MAX);
 +}
 +
  TEST_F(ssa_def_bits_used_test, ubfe_ibfe)
