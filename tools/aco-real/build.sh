@@ -19,10 +19,13 @@ if pool; then echo "the test of the pool does not notice the old growth"; exit 1
 patch -d "$src" -p1 -s < "$here/aco-pool-growth.patch"; pool; variant pool
 # Two fixes from Mesa itself, of 2026-11-16, for a pass that takes minutes for some shaders.
 for p in 8159fedf f55dc332; do patch -d "$src" -p1 -s < "$here/mesa/$p.patch"; done; variant vars
+# A third one, of 2026-11-08, corrects what the pass makes: here the code may differ.
+cp "$src/src/compiler/nir/nir_opt_copy_prop_vars.c" "$kit/work/vars.c"; patch -d "$src" -p1 -s < "$here/mesa/17e0d46b.patch"; variant ssafix
+cp "$kit/work/vars.c" "$src/src/compiler/nir/nir_opt_copy_prop_vars.c"
 # The same with a limit that can be set, in bytes, to find the best one.
 sed -i 's|static constexpr size_t maximum_growth = .*;|static inline const size_t maximum_growth = getenv("ACO_POOL_MAX") ? strtoull(getenv("ACO_POOL_MAX"), nullptr, 10) : SIZE_MAX / 4;|; s|^#include <cassert>|&\n#include <cstdint>\n#include <cstdlib>|' "$src/src/amd/compiler/aco_util.h"
 grep -q ACO_POOL_MAX "$src/src/amd/compiler/aco_util.h"; variant limit
-for p in "base new" "new next" "base next" "next pool" "pool vars"; do read -r a b <<< "$p"; if cmp -s "$kit/$a.so" "$kit/$b.so"; then echo "$a and $b are one driver"; exit 1; fi; done
+for p in "base new" "new next" "base next" "next pool" "pool vars" "vars ssafix"; do read -r a b <<< "$p"; if cmp -s "$kit/$a.so" "$kit/$b.so"; then echo "$a and $b are one driver"; exit 1; fi; done
 strip --strip-debug -o "$kit/shim.so" "$build/$shim"
 if ldd "$kit/new.so" "$kit/shim.so" | grep -E "LLVM|not found"; then echo "the driver needs more than a plain system has"; exit 1; fi
 
