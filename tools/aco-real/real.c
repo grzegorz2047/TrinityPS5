@@ -26,8 +26,9 @@
 static PFN_vkGetInstanceProcAddr gipa;
 static VkInstance inst;
 static VkDevice dev;
+static rlim_t seconds = 300;
 static __thread const char *name = "setup";
-enum { SETS = 16, SAMPLERS = 2, SECONDS = 300, SPARE_KB = 1500 * 1024 };
+enum { SETS = 16, SAMPLERS = 2, SPARE_KB = 1500 * 1024 };
 static VkDescriptorSetLayout sets[SETS];
 static VkPipelineLayout layout;
 static const VkPushConstantRange push = {VK_SHADER_STAGE_ALL, 0, 128};
@@ -144,6 +145,7 @@ int main(int argc, char **argv)
    prctl(PR_SET_PDEATHSIG, SIGKILL);
    const char *mb = getenv("REAL_LIMIT_MB");
    const rlim_t limit = (mb ? strtoul(mb, NULL, 10) : 2048) << 20;
+   if (getenv("REAL_SECONDS")) seconds = strtoul(getenv("REAL_SECONDS"), NULL, 10);
    void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!lib) { fprintf(stderr, "%s\n", dlerror()); return 1; }
    gipa = (PFN_vkGetInstanceProcAddr)dlsym(lib, "vk_icdGetInstanceProcAddr");
@@ -218,12 +220,12 @@ int main(int argc, char **argv)
       pid_t pid = fork();
       if (pid < 0) { perror("fork"); return 1; }
       if (!pid) {
-         struct rlimit most = {limit, limit}, none = {0, 0}, cpu = {getenv("STEPS") ? 4 * SECONDS : SECONDS, 4 * SECONDS + 1};
+         struct rlimit most = {limit, limit}, none = {0, 0}, cpu = {getenv("STEPS") ? 4 * seconds : seconds, 4 * seconds + 1};
          prctl(PR_SET_PDEATHSIG, SIGKILL);
          setrlimit(RLIMIT_DATA, &most);
          setrlimit(RLIMIT_CORE, &none);
          setrlimit(RLIMIT_CPU, &cpu);
-         alarm(4 * SECONDS);
+         alarm(4 * seconds);
          if (getenv("STEPS")) steps(line, argv[2], argv[3]);
          make(argv[2], argv[3], 1);
       }
