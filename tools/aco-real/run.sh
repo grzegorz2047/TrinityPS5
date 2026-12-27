@@ -37,7 +37,7 @@ fi
 make base base; make new new; make new new2; make base base2 # in this order, so that a drift in speed shows
 compare base new; echo "each driver twice, to see how exact the times are:"; compare base base2; compare new new2
 make next next; compare base next; make pool pool; compare base pool; compare next pool; make vars vars; compare pool vars
-make phis phis; compare pool phis; make walks walks; compare pool walks; python3 "$tools/walks.py" "$work/walks"
+make marks marks; compare pool marks; make checked checked; compare pool checked; python3 "$tools/walks.py" "$work/checked"
 make shadow shadow; compare base shadow; arrays shadow; ! grep -hq "shadow: block" "$work"/shadow/*.err || bad=1; grep -hq "are the same" "$work"/shadow/*.err || bad=1
 for v in base new; do make $v ${v}32 cswave32,pswave32,gewave32; done; compare base32 new32; compare base base32 --expect-difference
 make old_nonsense old_nonsense; echo "for information, does the old driver read values that it never wrote:"; compare base old_nonsense --information

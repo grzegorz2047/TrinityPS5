@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * LD_PRELOAD library: the most memory that the heap held since meter_start(), and the walks that the driver "walks" reports. */
+ * LD_PRELOAD library: the most memory that the heap held since meter_start(), and the walks that the driver "checked" reports. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <malloc.h>

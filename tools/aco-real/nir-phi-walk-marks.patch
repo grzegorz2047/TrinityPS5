@@ -1,0 +1,71 @@
+diff --git a/src/compiler/nir/nir_range_analysis.c b/src/compiler/nir/nir_range_analysis.c
+index 29f5bf7..9e1d507 100644
+--- a/src/compiler/nir/nir_range_analysis.c
++++ b/src/compiler/nir/nir_range_analysis.c
+@@ -1448,13 +1448,49 @@ mul_clamp(uint32_t a, uint32_t b)
+       return a * b;
+ }
+ 
++/* The defs that one walk has visited. Shaders with deeply nested control flow need
++ * millions of walks of some hundred defs each, so the first defs of a walk go into a
++ * table that needs no allocation, and only the others into a set.
++ */
++#define VISITED_SLOTS 1024 /* a power of two */
++
++struct visited_defs {
++   nir_def *slots[VISITED_SLOTS];
++   unsigned used; /* at most half of the slots */
++   struct set *others;
++};
++
++/* Returns whether the def is new to this walk. */
++static bool
++visit_def(struct visited_defs *visited, nir_def *def)
++{
++   /* The index only says where to begin, defs are told apart by their address. */
++   unsigned slot = def->index % VISITED_SLOTS;
++   for (; visited->slots[slot]; slot = (slot + 1) % VISITED_SLOTS) {
++      if (visited->slots[slot] == def)
++         return false;
++   }
++
++   if (visited->used < VISITED_SLOTS / 2) {
++      visited->slots[slot] = def;
++      visited->used++;
++      return true;
++   }
++
++   if (!visited->others)
++      visited->others = _mesa_pointer_set_create(NULL);
++
++   bool found;
++   _mesa_set_search_or_add(visited->others, def, &found);
++   return !found;
++}
++
+ /* recursively gather at most "buf_size" phi/bcsel sources */
+ static unsigned
+-search_phi_bcsel(nir_scalar scalar, nir_scalar *buf, unsigned buf_size, struct set *visited)
++search_phi_bcsel(nir_scalar scalar, nir_scalar *buf, unsigned buf_size, struct visited_defs *visited)
+ {
+-   if (_mesa_set_search(visited, scalar.def))
++   if (!visit_def(visited, scalar.def))
+       return 0;
+-   _mesa_set_add(visited, scalar.def);
+ 
+    if (nir_def_instr_type(scalar.def) == nir_instr_type_phi) {
+       nir_phi_instr *phi = nir_def_as_phi(scalar.def);
+@@ -1575,10 +1611,10 @@ get_phi_query(struct analysis_state *state, struct scalar_query q, uint32_t *res
+       /* Resolve cycles by inserting safe_value into range_ht. */
+       scalar_insert(state->range_ht, get_scalar_key(&q.head), safe_value);
+ 
+-      struct set *visited = _mesa_pointer_set_create(NULL);
++      struct visited_defs visited = {0};
+       nir_scalar *defs = alloca(sizeof(nir_scalar) * 64);
+-      unsigned def_count = search_phi_bcsel(q.scalar, defs, 64, visited);
+-      _mesa_set_destroy(visited, NULL);
++      unsigned def_count = search_phi_bcsel(q.scalar, defs, 64, &visited);
++      _mesa_set_destroy(visited.others, NULL);
+ 
+       for (unsigned i = 0; i < def_count; i++)
+          push_scalar_query(state, defs[i]);

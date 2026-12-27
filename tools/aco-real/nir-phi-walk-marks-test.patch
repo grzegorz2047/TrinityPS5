@@ -1,0 +1,85 @@
+diff --git a/src/compiler/nir/tests/range_analysis_tests.cpp b/src/compiler/nir/tests/range_analysis_tests.cpp
+index 2bbf1ca..e391ed8 100644
+--- a/src/compiler/nir/tests/range_analysis_tests.cpp
++++ b/src/compiler/nir/tests/range_analysis_tests.cpp
+@@ -298,6 +298,80 @@ TEST_F(unsigned_upper_bound_test, loop_phi_bcsel)
+    _mesa_hash_table_destroy(range_ht, NULL);
+ }
+ 
++/* A loop header phi x with the start value 8 and a chain of "length" bcsels that leads
++ * back to it. The first bcsel, the last one that a walk from x visits, also has a source
++ * of its own, 12. The walk visits x, both constants and the chain.
++ */
++static nir_phi_instr *
++build_phi_chain(nir_builder *b, unsigned length, bool chain_first)
++{
++   nir_def *start = nir_imm_int(b, 8);
++   nir_def *far = nir_imm_int(b, 12);
++   nir_def *cond = nir_imm_false(b);
++
++   nir_phi_instr *const phi = nir_phi_instr_create(b->shader);
++   nir_def_init(&phi->instr, &phi->def, 1, 32);
++
++   nir_push_loop(b);
++   nir_def *first = nir_bcsel(b, cond, far, &phi->def);
++   nir_def *last = first;
++   for (unsigned i = 1; i < length; i++)
++      last = nir_bcsel(b, cond, &phi->def, last);
++   nir_pop_loop(b, NULL);
++
++   if (!chain_first)
++      nir_phi_instr_add_src(phi, nir_def_block(start), start);
++   nir_phi_instr_add_src(phi, nir_def_block(last), last);
++   if (chain_first)
++      nir_phi_instr_add_src(phi, nir_def_block(start), start);
++   b->cursor = nir_before_instr(nir_def_instr(first));
++   nir_builder_instr_insert(b, &phi->instr);
++   b->cursor = nir_after_impl(b->impl);
++   nir_validate_shader(b->shader, NULL);
++   return phi;
++}
++
++static void
++expect_phi_chain(nir_builder *b, struct hash_table *lsb, struct hash_table *uub, nir_phi_instr *phi)
++{
++   EXPECT_EQ(nir_def_num_lsb_zero(lsb, nir_get_scalar(&phi->def, 0)), 2);
++   EXPECT_EQ(nir_unsigned_upper_bound(b->shader, uub, nir_get_scalar(&phi->def, 0)), 12);
++}
++
++/* Every source counts, however many defs the walk has visited before it. The shader
++ * grows between the walks, which use the same tables.
++ */
++static void
++test_phi_chains(nir_builder *b, bool chain_first)
++{
++   struct hash_table *lsb = _mesa_pointer_hash_table_create(NULL);
++   struct hash_table *uub = _mesa_pointer_hash_table_create(NULL);
++   nir_phi_instr *phis[9];
++   const unsigned lengths[9] = {1, 100, 508, 509, 510, 511, 1024, 1500, 5000};
++   for (unsigned i = 0; i < 9; i++) {
++      phis[i] = build_phi_chain(b, lengths[i], chain_first);
++      expect_phi_chain(b, lsb, uub, phis[i]);
++   }
++
++   _mesa_hash_table_clear(lsb, NULL);
++   _mesa_hash_table_clear(uub, NULL);
++   for (unsigned i = 0; i < 9; i++)
++      expect_phi_chain(b, lsb, uub, phis[i]);
++
++   _mesa_hash_table_destroy(lsb, NULL);
++   _mesa_hash_table_destroy(uub, NULL);
++}
++
++TEST_F(unsigned_upper_bound_test, phi_walk_length)
++{
++   test_phi_chains(b, false);
++}
++
++TEST_F(unsigned_upper_bound_test, phi_walk_length_chain_first)
++{
++   test_phi_chains(b, true);
++}
++
+ TEST_F(ssa_def_bits_used_test, ubfe_ibfe)
+ {
+    nir_def *load1 = nir_load_global(b, 1, 32, nir_undef(b, 1, 64));
