@@ -114,6 +114,9 @@ static void make(const char *dir, const char *out, int alone)
    char line[512];
    int len = snprintf(line, sizeof(line), "%s ok %.1f %zu\n", name, (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6, peak ? peak() : 0);
    if (write(1, line, len) != len) _exit(4);
+   int (*walks)(char *, size_t) = (int (*)(char *, size_t))dlsym(RTLD_DEFAULT, "meter_walks");
+   char text[2048];
+   if (alone && walks && walks(text, sizeof(text)) > 0) dprintf(2, "%s %s\n", name, text);
    if (alone) _exit(0); /* without the driver's clean-up, for the next one is a new process */
    free(data); free(code);
 }

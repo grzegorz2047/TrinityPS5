@@ -42,7 +42,7 @@ jobs:
             -Dllvm=enabled -Damd-use-llvm=false -Dtools=drm-shim -Dvideo-codecs= -Dvulkan-layers= \
             -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
             -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
-            -Dbuild-tests=false -Dallow-fallback-for=libdrm --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
+            -Dbuild-tests=true -Dallow-fallback-for=libdrm --force-fallback-for=libdrm || { tail -40 build/meson-logs/meson-log.txt; exit 1; }
       - name: Build
         run: bash tools/aco-real/build.sh mesa build dxil-spirv kit
       - name: The console's heap, on the computer
